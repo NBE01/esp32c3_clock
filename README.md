@@ -1,90 +1,107 @@
-# XIAO ESP32-C3 OLED Clock
+# XIAO ESP32-C3 OLEDアラーム時計
 
-Seeed Studio XIAO ESP32-C3の内蔵システム時計をI2C OLEDに表示するPlatformIO / Arduinoプロジェクトです。両版とも起動時と以後24時間ごとにWi-Fiへ接続し、NTPで時刻を合わせます。USBからの手動時刻設定にも対応します。Wi-Fiは2.4GHzが必要です（ESP32-C3は5GHz非対応）。
+Seeed Studio XIAO ESP32-C3とI2C OLEDを使用する、JST固定のアラーム時計です。PlatformIO版は、単発または曜日指定のアラームを1件保存できます。ブザー、単色LED、スヌーズ、事前点灯に対応します。時刻と設定が揃えば、端末を切断しても動作します。日本語のWeb設定画面は本体が配信します。
 
 ## 配線
 
-| OLED | XIAO ESP32-C3 |
-| --- | --- |
-| SDA | D4 / GPIO6 |
-| SCL | D5 / GPIO7 |
-| GND | GND |
-| VCC | 3V3（3.3V対応OLED） |
+すべてのGNDを共通にします。OLEDは3.3 V対応品を使用します。電源はXIAOのUSB Type-C、またはボード指定のバッテリー端子に接続した適合品を使用してください。
 
-OLEDは暫定でSSD1306・128×64です。PlatformIO版は`include/config.h`、Arduino IDE版は`arduino/esp32c3_clock/esp32c3_clock.ino`先頭の`OLED_MODEL`を1にするとSH1106・128×64、2にするとSSD1306・128×32を使用します。型番はI2Cスキャンだけでは判別できません。アドレスは0x3C/0x3Dを自動検出します。
+| XIAO | GPIO | 接続 |
+| --- | ---: | --- |
+| D0 | 2 | 予約、ストラッピングピン |
+| D1 | 3 | GPIO → 470 Ω → 他励式圧電ブザー → GND |
+| D2 | 4 | GPIO → 330 Ω → 単色LEDのアノード。カソード → GND |
+| D3 | 5 | GPIO → Normally Open モーメンタリスイッチ → GND。内部プルアップ使用 |
+| D4 | 6 | OLED SDA |
+| D5 | 7 | OLED SCL |
+| D6 | 21 | 予備 |
+| D7 | 20 | 予備 |
+| D8 | 8 | 予約、ストラッピングピン |
+| D9 | 9 | 予約、ストラッピングピン |
+| D10 | 10 | 将来のLED拡張用 |
+| 3V3 / GND | — | OLED VCC / GND |
 
-## Arduino IDEですぐ使う
+抵抗は暫定値です。圧電ブザーの許容駆動電圧、静電容量、GPIO負荷と過渡電圧を確認し、抵抗と共振周波数を決定してください。LEDも定格と発光量に合わせて抵抗を選定します。PWMは暫定でブザー2 kHz、LED 1 kHzです。ピンとPWM定数は [include/config.h](include/config.h) に集約しています。
 
-Arduino IDEだけが入っているPCでは、`arduino/esp32c3_clock/esp32c3_clock.ino`を開いてそのままビルド・書き込みできます。
+既定のOLEDはSSD1306 128×64です。`OLED_MODEL` を1にするとSH1106 128×64、2にするとSSD1306 128×32になります。I2Cは100 kHzです。0x3Cと0x3Dを自動検出し、ドライバの種類は設定で選びます。OLEDが見つからない場合も時計、USBシリアル、アラーム制御を続けます。SoftAPの接続キーはOLEDで確認するため、Web設定には動作するOLEDが必要です。
 
-事前に必要なのは次の2点です。
+## ビルドと書き込み
 
-- XIAO ESP32C3を使えるESP32ボードパッケージ
-- U8g2ライブラリ
+PlatformIO CLIまたはVS CodeのPlatformIO IDEを使用します。
 
-手順:
-
-1. リポジトリをCloneまたはZIPで取得します。
-2. `arduino/esp32c3_clock/esp32c3_clock.ino`をArduino IDEで開きます。
-3. スケッチ先頭の`kWifiSsid`と`kWifiPassword`に2.4GHz Wi-Fiの接続情報を設定し、ボードに`XIAO_ESP32C3`を選択します。SSIDを空にするとNTP同期を無効にできます。
-4. XIAOをUSB接続して対象ポートを選択します。
-5. 書き込みボタンを押します。
-6. Serial Monitorを115200bpsで開きます。
-7. 必要なら`set 2026-10-04 12:34:56`の形式で現在のJSTを設定します。
-
-Arduino IDE版は1ファイル完結です。PlatformIOの`platformio.ini`、`scripts/build_time.py`、`include/config.h`は不要です。Wi-Fi設定はスケッチ先頭で指定します。`.env`の読み込みは含まれていません。設定変更後は再ビルド・書き込みが必要です。
-
-起動直後に時刻が未設定の場合、Arduino IDE版は`__DATE__`と`__TIME__`から得たコンパイル時刻をJSTとして仮設定します。NTP同期に成功すると正しい時刻へ切り替わります。Wi-Fiを使わない場合はSerial Monitorから正しい時刻を設定してください。
-
-## VS Code / PlatformIOで使用
-
-プロジェクト直下の`.env`に`WIFI_SSID`と`WIFI_PASSWORD`を設定してください。新しい環境では`.env.example`を`.env`へコピーします。NTPサーバーは`NTP_SERVER`で変更できます（初期値: `pool.ntp.org`）。
-
-```dotenv
-WIFI_SSID="your-ssid"
-WIFI_PASSWORD="your-password"
-NTP_SERVER="pool.ntp.org"
+```sh
+pio run
+pio run -t upload
+pio device monitor
 ```
 
-`.env`はビルド時に読み込み、`.pio/generated/config_env.h`へ変換します。値はそのまま扱い、変数展開やバックスラッシュの解釈は行いません。前後の空白を残す場合は引用符で囲んでください。コメントは独立した行に書きます（値の中の`#`はそのまま残ります）。`.env`がない場合やSSIDが空の場合はNTP同期を行いません。**設定変更後は再ビルド・書き込みが必要です。** `.env`と生成ヘッダーはGit管理の対象外です。同期間隔とタイムアウトは引き続き`include/wifi_config.h`で変更できます。
+USBシリアルは115200 bpsです。複数の機器が接続されている場合は `--upload-port` や `--port` で対象を指定してください。WebのHTML、CSS、JavaScriptは [web/index.html](web/index.html) からビルド時にFlashへ組み込まれます。
 
-1. このフォルダーをVS Codeで開き、推奨拡張PlatformIO IDEをインストールします。
-2. PlatformIOのBuildでビルドします。
-3. XIAOをUSB接続し、Uploadで書き込みます。
-4. Serial Monitor（115200bps）でI2C検出結果と時計を確認します。
-5. 入力欄で`set 2026-10-04 12:34:56`のように現在の日本時間を入力し、Enterを押します。入力例は現在時刻ではありません。
+初回のNTP用Wi-Fi情報は、Web画面または任意の `.env` で設定できます。`.env.example` をコピーして `WIFI_SSID`、`WIFI_PASSWORD`、必要に応じて `NTP_SERVER` を設定します。値に前後の空白が必要な場合は引用符で囲みます。`.env` はGit管理の対象外です。ビルド時のWi-Fi情報はNVSに設定がない初回に取り込みます。Webから保存・削除した値は再起動や再書き込み後も優先されます。
 
-CLIでは`pio run`、`pio run -t upload`、`pio device monitor`が利用できます。複数のシリアル機器がある場合は対象ポートを明示してください。
+## Web設定とアラーム操作
 
-## 時刻の仕様
+1. 待機中にD3のボタンを3秒長押しします。
+2. PCまたはスマートフォンで、OLEDに表示された `ESP-Clock-XXXX` に接続し、表示された12文字のキーを入力します。キーは設定モード開始ごとに変わります。
+3. OSの接続案内が開けばそこから時計を設定します。接続案内が開かない場合や操作に制約がある場合は、接続したまま通常のブラウザで [http://192.168.4.1](http://192.168.4.1) を開きます。
+4. 最初に時刻が未確定と表示された場合は、端末の時刻に合わせるか、JSTを手動で入力します。Wi-FiとNTPを設定した場合は同期を予約し、設定モードを終了すると実行できます。
+5. アラームを有効にし、時刻と単発・曜日指定を選んで保存します。ブザーとLEDはそれぞれの欄から保存・テストできます。LEDを有効にし、事前点灯を有効にして0分以外を選ぶと、予定時刻まで設定輝度を上限に明るくなります。
 
-- 日本時間（JST / UTC+9）の日付と時分秒を毎秒表示します。
-- ESP32-C3のRTCタイマーを含むシステム時刻を`time()`で読みます。外付けRTCは不要です。
-- 内蔵時計は電源断で失われます。起動時に時刻が未設定ならビルド/コンパイル時刻で初期化します。これは推定値であり、書き込みや電源断の経過時間は反映できません。
-- 推定時刻ではシリアルに`build time estimate`、64px OLEDに`BUILD TIME / SET USB`が出ます。USBからの時刻設定、または両版のNTP同期で消えます。NTP同期後は64px OLEDに`NTP / INTERNAL CLOCK`を表示します。
-- シリアル設定は2024〜2037年を受け付け、不正な日付を拒否します。
-- 両版のNTP同期は起動時に開始し、以後は前回の試行開始から24時間ごとです。毎日固定の時刻に同期する方式ではありません。スケジュールは稼働時間で管理するため、NTPや手動で時刻を変更しても影響しません。
-- Wi-Fi接続は最大30秒、NTP応答は最大15秒待ちます。その間もOLED表示とUSB時刻設定を続けます。同期成功はSNTPの完了状態で判定します。
-- 同期成功・失敗のどちらでもSNTPを停止し、Wi-Fiをオフにします。失敗時は現在の内蔵時計で表示を続け、次の24時間周期で再試行します。1回の同期処理の中ではSNTPによる応答待ちの再送が発生する場合があります。
-- 同期間は内蔵時計で進むためドリフトがあります。
-- OLEDが見つからなくてもシリアル出力は継続します。配線や設定を修正したらリセットしてください。
+| 状態 | 短押し | 3秒長押し |
+| --- | --- | --- |
+| 待機中 | 次回アラームを表示 | 設定モードを開始 |
+| 事前点灯中 | 次回アラームを表示 | 今回のアラームをキャンセル |
+| 鳴動中 | スヌーズ。無効または5回使用済みの場合は停止 | 停止 |
+| スヌーズ中 | OLEDで残り時間を確認 | 停止 |
+| 設定モード中 | 設定情報と時計の表示切り替え | 設定モードを終了 |
 
-## 参考
+設定中もアラーム操作を優先します。設定モードはWeb画面からも終了でき、有効な操作が5分間なければ終了します。SoftAPはWPA2-PSKで同時接続は1台です。
 
-- [Seeed XIAO ESP32-C3](https://wiki.seeedstudio.com/XIAO_ESP32C3_Getting_Started/)
-- [PlatformIOのボード定義](https://docs.platformio.org/en/stable/boards/espressif32/seeed_xiao_esp32c3.html)
-- [Espressifのシステム時刻仕様](https://docs.espressif.com/projects/esp-idf/en/v4.4.6/esp32c3/api-reference/system/system_time.html)
+## 時刻、アラーム、保存仕様
 
-## 検証状況
+- 時計はESP32-C3のシステム時刻を使用し、JSTの日付と時分秒を毎秒表示します。OLEDとブラウザに時刻の確定状態を表示します。USBからは `set 2026-12-06 12:34:56` と同じ書式で実際のJSTを指定します。USBとWebの手動設定範囲は2024〜2037年です。
+- 起動時にシステム時刻が未設定の場合はビルド時刻を表示します。リセットで時刻値が残った場合も、起動後にNTP・USB・Webで確定するまで発動を保留します。外付けRTCは使っていないため、完全な電源断後に時刻が保持される保証はありません。
+- NTPは起動時および前回の試行開始から24時間ごとに実行します。既存仕様どおりWi-Fi接続の上限は30秒、NTP応答の上限は15秒です。成功・失敗ともにSTAを停止し、確定した時計は失敗後も動き続けます。設定モード開始時は進行中のNTPを中断して終了後に再試行します。設定中の同期要求も終了後に実行します。NTP用ネットワークは2.4 GHzです。
+- 初期状態はアラーム無効、07:00、単発です。曜日指定に切り替えると初期選択は月〜金です。スヌーズ5分、最大5回、最大鳴動5分、ブザーNORMAL、LED有効・70%・BLINK、事前点灯無効が初期値です。
+- 単発アラームの日時は保存時に確定し、鳴動、事前点灯のキャンセル、期限切れの際に無効になります。単発でもその回のスヌーズは続けられます。鳴動中のブザー・LED・スヌーズ設定は発動時の値を使い、明示的な無効化と停止は即時反映します。
+- 発動判定には予定時刻から60秒までの猶予があります。対応済みの予定日時をNVSに記録し、巻き戻りや再起動後の再鳴動を抑止します。大きく過去に時計を戻した場合は、保存済みの最終対応日時を超える予定から再開します。NVSに履歴を書けない場合は再鳴動防止を優先し、その回の発動を保留してエラーを表示します。
+- アラーム設定、Wi-Fi・NTP設定、アラーム履歴は、設定変更やアラームの処理時にバージョン付きの1レコードとしてPreferencesで保存します。設定初期化ではアラーム、履歴、Wi-Fi、NTPを初期値に戻します。保存データが破損または非対応の場合は、アラーム無効の初期設定を使います。
 
-2026-10-04: PlatformIOでSSD1306・128×64設定のビルド成功。RAM 15,344 bytes、Flash 299,424 bytes。
+## 構成
 
-2026-10-04: NTP機能追加後のビルド成功。RAM 40,236 bytes、Flash 765,820 bytes。
+| ファイル | 役割 |
+| --- | --- |
+| `src/main.cpp` | 初期化、イベントの優先順位、各モジュール呼び出し |
+| `src/clock.cpp`、`src/display.cpp` | 時刻とUSBコマンド、OLED検出・表示 |
+| `src/alarm.cpp`、`src/settings.cpp`、`src/storage.cpp` | アラーム状態と予定判定、設定値検証、NVS |
+| `src/button.cpp`、`src/outputs.cpp` | デバウンスと短押し・長押し、ブザーとLEDの独立PWM |
+| `src/network.cpp` | Wi-Fi状態、SNTP、SoftAP、Captive PortalのDNS |
+| `src/http_request.cpp`、`src/web_server.cpp` | HTTPのサイズ・期限管理、同一オリジンとトークン検証、REST API |
+| `web/index.html`、`scripts/build_web.py`、`src/web_page.cpp` | 日本語設定画面とFlashへの組み込み |
 
-PlatformIO版は実機でI2C検出・OLED表示・時計の毎秒更新を確認済みです。I2Cスキャン後に`Wire.end()`でバスを解放してからOLEDを初期化します。シリアルモニターはDTR/RTSを無効にしています。
+既存のEspressif32 6.12.0、Arduino-ESP32 2.0.17、U8g2 2.36.5を使用します。HTTPにはArduinoのWiFiServerとlwIPの非ブロッキング読み書きを使い、設定通信の待ち時間を時計ループに持ち込みません。Preferences、DNSServer、cJSONは同梱ライブラリです。エンドポイントとJSON形式は[REST API仕様](docs/api.md)を参照してください。
 
-NTP追加後の実機確認は未実施です。SSID・パスワード設定後、`NTP: synchronized (JST)`が出ることを確認してください。Wi-Fi接続失敗・NTP応答失敗ではタイムアウトログが出て時計表示が継続すること、翌周期で再接続することも確認対象です。
+## 検証結果
 
-Arduino IDE版はPlatformIO依存を除去した単一スケッチとして追加。実機での書き込み・OLED表示の確認は未実施です。
+2026-12-06に同一環境、既定のSSD1306 128×64構成で測定しました。
 
-2026-10-18: Arduino IDE版にPlatformIO版と同じWi-Fi/NTP同期処理を追加。PlatformIOのArduinoフレームワーク（ESP32 core 2.0.17）でスケッチの変換・ビルド成功。RAM 40,236 bytes、Flash 766,088 bytes。Arduino IDE自体でのビルドと実機のNTP同期は未確認です。
+| | 変更前 `24d9703` | 変更後 | 増加 |
+| --- | ---: | ---: | ---: |
+| RAM / 327,680 B | 40,252 B（12.3%） | 45,412 B（13.9%） | 5,160 B |
+| Flash / 1,310,720 B | 768,056 B（58.6%） | 844,700 B（64.4%） | 76,644 B |
+
+PlatformIOビルドは成功し、今回のビルドログにコンパイラ警告はありません。MSVC開発者コマンドプロンプト、またはGCC/Clangが使える環境から `python -m unittest discover -s tests -v` を実行できます。既存の.envテスト4件とホスト用C++テスト12シナリオが成功しました。アラームの時刻補正と日付境界、再起動相当の設定復元、スヌーズ、タイマーの回り込み、保存失敗、設定範囲、HTTPのサイズ制限、オリジン、JSON構文をカバーしています。Web画面のJavaScript構文を確認しました。模擬APIを使い、WindowsのChromeとEdgeでデスクトップ幅・スマートフォン相当の幅の設定読み込み、LED保存要求、表示の横方向のはみ出しがないことも確認しました。
+
+### 実機で未検証の項目
+
+- ブザーの音圧・共振周波数・過渡電圧・負荷、LED輝度、2系統の同時PWM、ボタンの応答とデバウンス、起動時の出力、USBおよびバッテリー給電時の安定性。
+- PC・AndroidのSoftAP接続と直接URL、Windows・macOS・Android・iOSのCaptive Portalと対象ブラウザ、802.11接続・NTP成功／失敗、終了後のWi-Fi停止、HTTP設定保存・初期化・終了と無操作タイムアウト、実機NVSの保存失敗時の応答。
+- アラームとWeb/NTP/テスト出力の優先制御、物理操作と画面切り替え、鳴動精度1秒・操作応答200 msの目標、電源断後のNVS復元、長時間動作。
+
+実機を設定モードにしてPCをSoftAPへ接続すると、`python tests/check_device_api.py` でHTTPの入力検証と読み出しを確認できます。試験用機器で `--save-led` を指定すると変更・読戻し・復元、`--exit` は終了、`--timeout` はポーリング中のタイムアウト、`--reset` はWi-Fi情報を含む初期化を確認します。
+
+## 制約とArduino IDE版
+
+Web通信にはHTTPを使用し、通信の保護はSoftAPのWPA2認証に依存します。NVSは暗号化していないため、保存されたWi-Fi認証情報は物理的なFlash読み出しに対して保護されない可能性があります。`.env` でビルドした場合、その初期値はファームウェアイメージにも含まれます。
+
+[Arduino IDE版](arduino/esp32c3_clock/esp32c3_clock.ino)は従来のOLED時計、USB手動設定、NTP同期に対応します。アラームとWeb設定を利用する場合はPlatformIO版を書き込んでください。従来のスケッチはArduino IDEで開き、ESP32ボードパッケージとU8g2を入れ、ボードに `XIAO_ESP32C3` を選択します。Wi-Fi設定はスケッチ先頭の `kWifiSsid` と `kWifiPassword` に記入します。

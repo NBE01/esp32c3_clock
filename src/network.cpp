@@ -89,10 +89,16 @@ bool beginConfig() {
     }
     if (!WiFi.mode(WIFI_AP)) return false;
     snprintf(apSsid, sizeof apSsid, "ESP-Clock-%04X", unsigned(ESP.getEfuseMac() >> 32) & 0xffff);
-    constexpr char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     uint8_t random[16];
+#ifdef CLOCK_WEBUI_TEST
+    constexpr char testPassword[] = "ClockTest123";
+    static_assert(sizeof testPassword <= sizeof apPassword, "Test password must fit in apPassword");
+    memcpy(apPassword, testPassword, sizeof testPassword);
+#else
+    constexpr char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     esp_fill_random(random, sizeof random);
     for (size_t i = 0; i < sizeof apPassword - 1; ++i) apPassword[i] = alphabet[random[i] & 31];
+#endif
     esp_fill_random(random, sizeof random);
     for (size_t i = 0; i < sizeof random; ++i) snprintf(csrfToken + 2 * i, 3, "%02x", random[i]);
 
@@ -106,6 +112,9 @@ bool beginConfig() {
     }
     lastActivity = millis();
     wifiState = WifiState::Config;
+#ifdef CLOCK_WEBUI_TEST
+    Serial.printf("Config: %s (http://192.168.4.1)\n", apSsid);
+#endif
     return true;
 }
 

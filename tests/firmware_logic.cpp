@@ -1,5 +1,6 @@
 #include "alarm.h"
 #include "http_request.h"
+#include "rgb_control.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -207,7 +208,7 @@ void storageFailure() {
 
 void settingsValidation() {
     const auto good = defaults();
-    assert(validSettings(good));
+    assert(good.version == 2 && validSettings(good));
     auto s = good;
     s.alarm.hour = 24;
     assert(!validSettings(s));
@@ -228,11 +229,375 @@ void settingsValidation() {
     s = single(kAt + 1);
     assert(!validSettings(s));
     s = good;
-    s.version = 2;
+    s.version = 1;
+    assert(!validSettings(s));
+    s = good;
+    s.version = 3;
     assert(!validSettings(s));
     assert(validWifiPassword("") && validWifiPassword("password123") && !validWifiPassword("short"));
     assert(validNtpHost("ntp.example.org") && validNtpHost("192.168.1.1") &&
         !validNtpHost("192.168.1.999") && !validNtpHost("http://example.org") && !validNtpHost("-bad.host"));
+}
+
+void rgbDutyConversion() {
+    assert(rgbDuty(255, 100) == 255);
+    assert(rgbDuty(255, 0) == 0);
+    assert(rgbDuty(0, 100) == 0);
+    assert(rgbDuty(0, 0) == 0);
+    assert(rgbDuty(100, 100) == 100);
+    assert(rgbDuty(1, 50) == 1);
+    assert(rgbDuty(2, 25) == 1);
+    assert(rgbDuty(3, 50) == 2);
+    assert(rgbDuty(1, 25) == 0);
+    assert(rgbDuty(200, 50) == 100);
+    assert(rgbDuty(255, 50) == 128);
+    assert(rgbDuty(255, 99) == 252);
+    assert(rgbDuty(255, 255) == 255);
+}
+
+void rgbPatterns() {
+    RgbSettings rgb;
+    rgb.pattern = LedPattern::Steady;
+    rgb.brightness = 37;
+    assert(rgbPatternPercent(rgb, 0) == 37);
+    assert(rgbPatternPercent(rgb, 123456) == 37);
+
+    rgb.pattern = LedPattern::Blink;
+    rgb.brightness = 60;
+    assert(rgbPatternPercent(rgb, 0) == 60);
+    assert(rgbPatternPercent(rgb, 499) == 60);
+    assert(rgbPatternPercent(rgb, 500) == 0);
+    assert(rgbPatternPercent(rgb, 999) == 0);
+    assert(rgbPatternPercent(rgb, 1000) == 60);
+
+    rgb.pattern = LedPattern::Fade;
+    rgb.brightness = 80;
+    assert(rgbPatternPercent(rgb, 0) == 0);
+    assert(rgbPatternPercent(rgb, 500) == 40);
+    assert(rgbPatternPercent(rgb, 1000) == 80);
+    assert(rgbPatternPercent(rgb, 1500) == 40);
+    assert(rgbPatternPercent(rgb, 1999) == 0);
+    assert(rgbPatternPercent(rgb, 2000) == 0);
+    assert(rgbPatternPercent(rgb, 2500) == 40);
+}
+
+void rgbPreLight() {
+    RgbSettings rgb;
+    const int64_t at = 100000;
+    assert(rgbPrePercent(rgb, at - 300, at) == 0);
+    rgb.enabled = 1;
+    rgb.preEnabled = 0;
+    rgb.preMinutes = 10;
+    rgb.brightness = 80;
+    assert(rgbPrePercent(rgb, at - 300, at) == 0);
+    rgb.preEnabled = 1;
+    rgb.preMinutes = 0;
+    assert(rgbPrePercent(rgb, at - 300, at) == 0);
+    rgb.enabled = 0;
+    rgb.preMinutes = 10;
+    assert(rgbPrePercent(rgb, at - 300, at) == 0);
+    rgb.enabled = 1;
+    assert(rgbPrePercent(rgb, at - 601, at) == 0);
+    assert(rgbPrePercent(rgb, at - 600, at) == 0);
+    assert(rgbPrePercent(rgb, at - 300, at) == 40);
+    assert(rgbPrePercent(rgb, at - 60, at) == 72);
+    assert(rgbPrePercent(rgb, at, at) == 80);
+    assert(rgbPrePercent(rgb, at + 60, at) == 80);
+}
+
+void legacyUpgradeAndRgbValidation() {
+    LegacySettings legacy = {};
+    legacy.version = 1;
+    legacy.alarm.enabled = 1;
+    legacy.alarm.hour = 7;
+    legacy.alarm.minute = 0;
+    legacy.alarm.weekly = 0;
+    legacy.alarm.onceAt = kAt;
+    legacy.alarm.snoozeEnabled = 1;
+    legacy.alarm.snoozeMinutes = 5;
+    legacy.alarm.ringMinutes = 5;
+    legacy.alarm.buzzer = BuzzerPattern::Normal;
+    legacy.alarm.ledEnabled = 1;
+    legacy.alarm.brightness = 70;
+    legacy.alarm.led = LedPattern::Blink;
+    legacy.alarm.preEnabled = 0;
+    legacy.alarm.preMinutes = 0;
+    legacy.handledThrough = 0;
+    strcpy(legacy.ssid, "home");
+    strcpy(legacy.password, "password123");
+    strcpy(legacy.ntp, "pool.ntp.org");
+    assert(sizeof(LegacySettings) != sizeof(Settings));
+
+    Settings out = defaults();
+    out.rgb.enabled = 1;
+    out.rgb.red = 1;
+    out.rgb.green = 2;
+    out.rgb.blue = 3;
+    out.rgb.brightness = 4;
+    out.rgb.pattern = LedPattern::Blink;
+    out.rgb.preEnabled = 1;
+    out.rgb.preMinutes = 5;
+    assert(upgradeLegacySettings(legacy, out));
+    assert(out.version == 2 && out.alarm.enabled == 1 && out.alarm.hour == 7 &&
+        out.alarm.minute == 0 && out.alarm.onceAt == kAt &&
+        out.alarm.led == LedPattern::Blink);
+    assert(out.handledThrough == 0 && !strcmp(out.ssid, "home") &&
+        !strcmp(out.password, "password123") && !strcmp(out.ntp, "pool.ntp.org"));
+    assert(!out.rgb.enabled && out.rgb.red == 255 && out.rgb.green == 255 &&
+        out.rgb.blue == 255 && out.rgb.brightness == 100 &&
+        out.rgb.pattern == LedPattern::Steady && !out.rgb.preEnabled &&
+        out.rgb.preMinutes == 0);
+    assert(validSettings(out));
+
+    LegacySettings bad = legacy;
+    bad.version = 2;
+    Settings keep = defaults();
+    assert(!upgradeLegacySettings(bad, keep));
+    bad = legacy;
+    bad.alarm.hour = 24;
+    assert(!upgradeLegacySettings(bad, keep));
+    bad = legacy;
+    strcpy(bad.ntp, "-bad.host");
+    assert(!upgradeLegacySettings(bad, keep));
+    assert(!keep.rgb.enabled && keep.rgb.brightness == 100 &&
+        !strcmp(keep.ntp, "pool.ntp.org"));
+
+    Settings s = defaults();
+    assert(validRgbSettings(s.rgb) && validSettings(s));
+    s.rgb.enabled = 2;
+    assert(!validSettings(s));
+    s = defaults();
+    s.rgb.brightness = 101;
+    assert(!validSettings(s));
+    s = defaults();
+    s.rgb.pattern = static_cast<LedPattern>(3);
+    assert(!validSettings(s));
+    s = defaults();
+    s.rgb.preEnabled = 2;
+    assert(!validSettings(s));
+    s = defaults();
+    s.rgb.preMinutes = 3;
+    assert(!validSettings(s));
+    s = defaults();
+    s.rgb.enabled = 1;
+    s.rgb.red = 0;
+    s.rgb.green = 128;
+    s.rgb.blue = 255;
+    s.rgb.brightness = 100;
+    s.rgb.pattern = LedPattern::Fade;
+    s.rgb.preEnabled = 1;
+    s.rgb.preMinutes = 30;
+    assert(validRgbSettings(s.rgb) && validSettings(s));
+}
+
+void rgbPreAlarm() {
+    auto settings = single(kMidnight, 0);
+    settings.alarm.ledEnabled = 0;
+    settings.alarm.preEnabled = 0;
+    settings.alarm.preMinutes = 0;
+    settings.rgb.enabled = 1;
+    settings.rgb.preEnabled = 1;
+    settings.rgb.preMinutes = 10;
+    settings.rgb.brightness = 80;
+    Alarm alarm(settings, save);
+    alarm.update(kMidnight - 601, true, 1);
+    assert(alarm.state() == AlarmState::Idle);
+    alarm.update(kMidnight - 600, true, 2);
+    assert(alarm.state() == AlarmState::PreAlarm);
+    assert(alarm.rgbPreBrightness(kMidnight - 600) == 0);
+    assert(alarm.preBrightness(kMidnight - 600) == 0);
+    alarm.update(kMidnight - 300, true, 3);
+    assert(alarm.state() == AlarmState::PreAlarm);
+    assert(alarm.rgbPreBrightness(kMidnight - 300) == 40);
+    assert(alarm.preBrightness(kMidnight - 300) == 0);
+    alarm.update(kMidnight, true, 4);
+    assert(alarm.state() == AlarmState::Ringing && !settings.alarm.enabled);
+    assert(alarm.rgbPreBrightness(kMidnight - 300) == 0);
+    assert(alarm.rgb().enabled == 1 && alarm.rgb().brightness == 80);
+
+    auto noRgb = single(kMidnight, 0);
+    noRgb.alarm.ledEnabled = 0;
+    noRgb.rgb.enabled = 0;
+    noRgb.rgb.preEnabled = 1;
+    noRgb.rgb.preMinutes = 10;
+    Alarm silent(noRgb, save);
+    silent.update(kMidnight - 120, true, 5);
+    assert(silent.state() == AlarmState::Idle);
+
+    auto cancel = single(kMidnight, 0);
+    cancel.alarm.ledEnabled = 0;
+    cancel.rgb.enabled = 1;
+    cancel.rgb.preEnabled = 1;
+    cancel.rgb.preMinutes = 5;
+    Alarm canceller(cancel, save);
+    canceller.update(kMidnight - 120, true, 6);
+    assert(canceller.state() == AlarmState::PreAlarm);
+    assert(canceller.stop());
+    assert(canceller.state() == AlarmState::Idle);
+}
+
+void mixedPreLightIndependence() {
+    auto ledDisabled = single(kMidnight, 0);
+    ledDisabled.alarm.ledEnabled = 0;
+    ledDisabled.alarm.preEnabled = 1;
+    ledDisabled.alarm.preMinutes = 10;
+    ledDisabled.alarm.brightness = 70;
+    ledDisabled.rgb.enabled = 1;
+    ledDisabled.rgb.preEnabled = 1;
+    ledDisabled.rgb.preMinutes = 10;
+    ledDisabled.rgb.brightness = 80;
+    Alarm a(ledDisabled, save);
+    a.update(kMidnight - 600, true, 1);
+    assert(a.state() == AlarmState::PreAlarm);
+    assert(a.preBrightness(kMidnight - 600) == 0);
+    assert(a.rgbPreBrightness(kMidnight - 600) == 0);
+    a.update(kMidnight - 300, true, 2);
+    assert(a.preBrightness(kMidnight - 300) == 0);
+    assert(a.rgbPreBrightness(kMidnight - 300) == 40);
+
+    auto ledPreDisabled = single(kMidnight, 0);
+    ledPreDisabled.alarm.ledEnabled = 1;
+    ledPreDisabled.alarm.preEnabled = 0;
+    ledPreDisabled.alarm.preMinutes = 10;
+    ledPreDisabled.alarm.brightness = 70;
+    ledPreDisabled.rgb.enabled = 1;
+    ledPreDisabled.rgb.preEnabled = 1;
+    ledPreDisabled.rgb.preMinutes = 10;
+    ledPreDisabled.rgb.brightness = 80;
+    Alarm b(ledPreDisabled, save);
+    b.update(kMidnight - 300, true, 3);
+    assert(b.state() == AlarmState::PreAlarm);
+    assert(b.preBrightness(kMidnight - 300) == 0);
+    assert(b.rgbPreBrightness(kMidnight - 300) == 40);
+
+    auto rgbDisabled = single(kMidnight, 0);
+    rgbDisabled.alarm.ledEnabled = 1;
+    rgbDisabled.alarm.preEnabled = 1;
+    rgbDisabled.alarm.preMinutes = 5;
+    rgbDisabled.alarm.brightness = 70;
+    rgbDisabled.rgb.enabled = 0;
+    rgbDisabled.rgb.preEnabled = 1;
+    rgbDisabled.rgb.preMinutes = 10;
+    rgbDisabled.rgb.brightness = 80;
+    Alarm c(rgbDisabled, save);
+    c.update(kMidnight - 300, true, 4);
+    assert(c.state() == AlarmState::PreAlarm);
+    assert(c.preBrightness(kMidnight - 300) == 0);
+    assert(c.rgbPreBrightness(kMidnight - 300) == 0);
+    c.update(kMidnight - 150, true, 5);
+    assert(c.preBrightness(kMidnight - 150) == 35);
+    assert(c.rgbPreBrightness(kMidnight - 150) == 0);
+
+    auto rgbPreDisabled = rgbDisabled;
+    rgbPreDisabled.rgb.enabled = 1;
+    rgbPreDisabled.rgb.preEnabled = 0;
+    Alarm d(rgbPreDisabled, save);
+    d.update(kMidnight - 150, true, 6);
+    assert(d.state() == AlarmState::PreAlarm);
+    assert(d.preBrightness(kMidnight - 150) == 35);
+    assert(d.rgbPreBrightness(kMidnight - 150) == 0);
+
+    auto mixed = single(kMidnight, 0);
+    mixed.alarm.ledEnabled = 1;
+    mixed.alarm.preEnabled = 1;
+    mixed.alarm.preMinutes = 5;
+    mixed.alarm.brightness = 70;
+    mixed.rgb.enabled = 1;
+    mixed.rgb.preEnabled = 1;
+    mixed.rgb.preMinutes = 10;
+    mixed.rgb.brightness = 80;
+    Alarm e(mixed, save);
+    e.update(kMidnight - 600, true, 7);
+    assert(e.state() == AlarmState::PreAlarm);
+    assert(e.preBrightness(kMidnight - 600) == 0);
+    assert(e.rgbPreBrightness(kMidnight - 600) == 0);
+    e.update(kMidnight - 301, true, 8);
+    assert(e.preBrightness(kMidnight - 301) == 0);
+    assert(e.rgbPreBrightness(kMidnight - 301) == 39);
+    e.update(kMidnight - 300, true, 9);
+    assert(e.preBrightness(kMidnight - 300) == 0);
+    assert(e.rgbPreBrightness(kMidnight - 300) == 40);
+    e.update(kMidnight - 150, true, 10);
+    assert(e.preBrightness(kMidnight - 150) == 35);
+    assert(e.rgbPreBrightness(kMidnight - 150) == 60);
+    e.settingsChanged(false, false);
+    assert(e.state() == AlarmState::PreAlarm && e.preBrightness(kMidnight - 150) == 35 &&
+        e.rgbPreBrightness(kMidnight - 150) == 60);
+    e.settingsChanged(true, false);
+    assert(e.state() == AlarmState::Idle && e.preBrightness(kMidnight - 150) == 0 &&
+        e.rgbPreBrightness(kMidnight - 150) == 0);
+}
+
+void legacyMigrationWriteFailure() {
+    LegacySettings legacy = {};
+    legacy.version = 1;
+    legacy.alarm.enabled = 1;
+    legacy.alarm.hour = 7;
+    legacy.alarm.minute = 0;
+    legacy.alarm.weekly = 0;
+    legacy.alarm.days = 0x3e;
+    legacy.alarm.onceAt = kAt;
+    legacy.alarm.snoozeEnabled = 0;
+    legacy.alarm.snoozeMinutes = 10;
+    legacy.alarm.ringMinutes = 3;
+    legacy.alarm.buzzer = BuzzerPattern::Escalating;
+    legacy.alarm.ledEnabled = 1;
+    legacy.alarm.brightness = 55;
+    legacy.alarm.led = LedPattern::Fade;
+    legacy.alarm.preEnabled = 1;
+    legacy.alarm.preMinutes = 10;
+    legacy.handledThrough = kAt;
+    strcpy(legacy.ssid, "legacy-net");
+    strcpy(legacy.password, "legacy-pass1");
+    strcpy(legacy.ntp, "ntp.example.org");
+
+    Settings upgraded = defaults();
+    upgraded.rgb.enabled = 1;
+    upgraded.rgb.red = 1;
+    upgraded.rgb.green = 2;
+    upgraded.rgb.blue = 3;
+    upgraded.rgb.brightness = 4;
+    upgraded.rgb.pattern = LedPattern::Blink;
+    upgraded.rgb.preEnabled = 1;
+    upgraded.rgb.preMinutes = 5;
+
+    rejectSave = true;
+    writes = 0;
+    bool saved = true;
+    assert(migrateLegacySettings(legacy, upgraded, save, saved));
+    assert(writes == 1 && !saved);
+    assert(upgraded.version == 2 && upgraded.alarm.enabled == 1 &&
+        upgraded.alarm.hour == 7 && upgraded.alarm.minute == 0 &&
+        upgraded.alarm.onceAt == kAt && !upgraded.alarm.snoozeEnabled &&
+        upgraded.alarm.snoozeMinutes == 10 && upgraded.alarm.ringMinutes == 3 &&
+        upgraded.alarm.buzzer == BuzzerPattern::Escalating &&
+        upgraded.alarm.ledEnabled == 1 && upgraded.alarm.brightness == 55 &&
+        upgraded.alarm.led == LedPattern::Fade && upgraded.alarm.preEnabled == 1 &&
+        upgraded.alarm.preMinutes == 10 && upgraded.handledThrough == kAt &&
+        !strcmp(upgraded.ssid, "legacy-net") && !strcmp(upgraded.password, "legacy-pass1") &&
+        !strcmp(upgraded.ntp, "ntp.example.org"));
+    assert(!upgraded.rgb.enabled && upgraded.rgb.red == 255 && upgraded.rgb.green == 255 &&
+        upgraded.rgb.blue == 255 && upgraded.rgb.brightness == 100 &&
+        upgraded.rgb.pattern == LedPattern::Steady && !upgraded.rgb.preEnabled &&
+        upgraded.rgb.preMinutes == 0 && validSettings(upgraded));
+
+    rejectSave = false;
+    saved = false;
+    assert(migrateLegacySettings(legacy, upgraded, save, saved));
+    assert(writes == 2 && saved && validSettings(upgraded));
+    assert(persisted.alarm.enabled == 1 && persisted.handledThrough == kAt &&
+        !persisted.rgb.enabled);
+
+    LegacySettings bad = legacy;
+    bad.version = 2;
+    Settings untouched = defaults();
+    untouched.rgb.enabled = 1;
+    untouched.rgb.brightness = 33;
+    saved = true;
+    const auto before = writes;
+    assert(!migrateLegacySettings(bad, untouched, save, saved));
+    assert(writes == before && saved && untouched.rgb.enabled == 1 &&
+        untouched.rgb.brightness == 33);
 }
 
 void feed(HttpRequest &r, const std::string &bytes) {
@@ -303,6 +668,13 @@ int main() {
         {"ring timeout and settings snapshot", durationAndSnapshot},
         {"storage failure", storageFailure},
         {"settings range and shape", settingsValidation},
+        {"RGB duty scaling and rounding", rgbDutyConversion},
+        {"RGB patterns steady, blink and fade", rgbPatterns},
+        {"RGB pre-light ramp and disabled behavior", rgbPreLight},
+        {"legacy settings upgrade and RGB validation", legacyUpgradeAndRgbValidation},
+        {"RGB-triggered pre-alarm and ramp", rgbPreAlarm},
+        {"mixed LED/RGB pre-light independence", mixedPreLightIndependence},
+        {"legacy migration write failure retention", legacyMigrationWriteFailure},
         {"HTTP framing, API boundary and origin", framingAndOrigin},
         {"rejected HTTP framing and size", rejectedHttp},
         {"strict JSON syntax", jsonSyntax}

@@ -33,9 +33,20 @@ Settings loadSettings() {
         return defaultSettings();
     }
 
-    Settings saved;
-    if (prefs.getBytesLength(kKey) == sizeof saved &&
-        prefs.getBytes(kKey, &saved, sizeof saved) == sizeof saved && validSettings(saved)) return saved;
+    const size_t length = prefs.getBytesLength(kKey);
+    if (length == sizeof(Settings)) {
+        Settings saved;
+        if (prefs.getBytes(kKey, &saved, sizeof saved) == sizeof saved && validSettings(saved)) return saved;
+    } else if (length == sizeof(LegacySettings)) {
+        LegacySettings legacy;
+        Settings upgraded;
+        bool saved = false;
+        if (prefs.getBytes(kKey, &legacy, sizeof legacy) == sizeof legacy &&
+            migrateLegacySettings(legacy, upgraded, saveSettings, saved)) {
+            if (!saved) Serial.println("NVS: could not save upgraded settings; keeping legacy record for retry");
+            return upgraded;
+        }
+    }
     Serial.println("NVS: invalid settings or unsupported version; using defaults");
     saveSettings(s);
     return s;

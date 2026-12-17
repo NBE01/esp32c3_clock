@@ -18,10 +18,12 @@ public:
     void settingsChanged(bool scheduleChanged, bool explicitlyDisabled);
     int64_t next(int64_t now, bool valid) const;
     uint8_t preBrightness(int64_t now) const;
+    uint8_t rgbPreBrightness(int64_t now) const;
     uint32_t snoozeSeconds(uint32_t ms) const;
 
     AlarmState state() const { return state_; }
     const AlarmSettings &active() const { return active_; }
+    const RgbSettings &rgb() const { return settings_.rgb; }
     uint32_t elapsed(uint32_t ms) const { return ms - started_; }
     uint8_t snoozeCount() const { return snoozes_; }
     bool storageError() const { return storageError_; }

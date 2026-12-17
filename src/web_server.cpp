@@ -157,6 +157,7 @@ void statusJson(const Settings &s, const Alarm &alarm, uint32_t ms) {
     cJSON_AddNumberToObject(o, "snoozeCount", alarm.snoozeCount());
     cJSON_AddBoolToObject(o, "buzzerOn", buzzerOn());
     cJSON_AddBoolToObject(o, "ledOn", ledOn());
+    cJSON_AddBoolToObject(o, "rgbOn", rgbOn());
     cJSON_AddStringToObject(o, "wifiState", "CONFIG_MODE");
     cJSON_AddStringToObject(o, "ntpResult", ntpResult);
     cJSON_AddNumberToObject(o, "lastNtpSync", lastNtpSync);
@@ -187,6 +188,16 @@ void configJson(const Settings &s) {
     cJSON_AddNumberToObject(led, "pattern", static_cast<int>(a.led));
     cJSON_AddBoolToObject(led, "preEnabled", a.preEnabled);
     cJSON_AddNumberToObject(led, "preMinutes", a.preMinutes);
+    const auto &r = s.rgb;
+    auto *rgb = cJSON_AddObjectToObject(o, "rgb");
+    cJSON_AddBoolToObject(rgb, "enabled", r.enabled);
+    cJSON_AddNumberToObject(rgb, "red", r.red);
+    cJSON_AddNumberToObject(rgb, "green", r.green);
+    cJSON_AddNumberToObject(rgb, "blue", r.blue);
+    cJSON_AddNumberToObject(rgb, "brightness", r.brightness);
+    cJSON_AddNumberToObject(rgb, "pattern", static_cast<int>(r.pattern));
+    cJSON_AddBoolToObject(rgb, "preEnabled", r.preEnabled);
+    cJSON_AddNumberToObject(rgb, "preMinutes", r.preMinutes);
     auto *wifi = cJSON_AddObjectToObject(o, "wifi");
     cJSON_AddStringToObject(wifi, "ssid", s.ssid);
     cJSON_AddBoolToObject(wifi, "hasPassword", s.password[0]);
@@ -195,17 +206,19 @@ void configJson(const Settings &s) {
 }
 
 enum class Endpoint {
-    Unknown, Status, Config, Alarm, Buzzer, Led, Wifi, Time, TestBuzzer, TestLed,
-    TestStop, Stop, Snooze, Sync, Reset, Exit
+    Unknown, Status, Config, Alarm, Buzzer, Led, Rgb, Wifi, Time, TestBuzzer, TestLed,
+    TestRgb, TestStop, Stop, Snooze, Sync, Reset, Exit
 };
 
 Endpoint endpoint(const HttpRequest &r) {
     static const struct { const char *path, *method; Endpoint id; } routes[] = {
         {"/api/status", "GET", Endpoint::Status}, {"/api/config", "GET", Endpoint::Config},
         {"/api/alarm", "PUT", Endpoint::Alarm}, {"/api/buzzer", "PUT", Endpoint::Buzzer},
-        {"/api/led", "PUT", Endpoint::Led}, {"/api/wifi", "PUT", Endpoint::Wifi},
+        {"/api/led", "PUT", Endpoint::Led}, {"/api/rgb", "PUT", Endpoint::Rgb},
+        {"/api/wifi", "PUT", Endpoint::Wifi},
         {"/api/time", "PUT", Endpoint::Time}, {"/api/test/buzzer", "POST", Endpoint::TestBuzzer},
-        {"/api/test/led", "POST", Endpoint::TestLed}, {"/api/test/stop", "POST", Endpoint::TestStop},
+        {"/api/test/led", "POST", Endpoint::TestLed}, {"/api/test/rgb", "POST", Endpoint::TestRgb},
+        {"/api/test/stop", "POST", Endpoint::TestStop},
         {"/api/alarm/stop", "POST", Endpoint::Stop}, {"/api/alarm/snooze", "POST", Endpoint::Snooze},
         {"/api/ntp/sync", "POST", Endpoint::Sync}, {"/api/config/reset", "POST", Endpoint::Reset},
         {"/api/config/exit", "POST", Endpoint::Exit}
@@ -254,6 +267,15 @@ void writeConfig(Endpoint id, Fields &fields, Settings &s, Alarm &alarm) {
                 fields.integer("preMinutes", a.preMinutes, 30);
             a.led = static_cast<LedPattern>(pattern);
             break;
+        case Endpoint::Rgb: {
+            auto &r = candidate.rgb;
+            valid = fields.boolean("enabled", r.enabled) && fields.integer("red", r.red, 255) &&
+                fields.integer("green", r.green, 255) && fields.integer("blue", r.blue, 255) &&
+                fields.integer("brightness", r.brightness, 100) && fields.integer("pattern", pattern, 2) &&
+                fields.boolean("preEnabled", r.preEnabled) && fields.integer("preMinutes", r.preMinutes, 30);
+            r.pattern = static_cast<LedPattern>(pattern);
+            break;
+        }
         case Endpoint::Wifi:
             valid = fields.string("ssid", candidate.ssid) && fields.string("ntp", candidate.ntp) &&
                 fields.string("password", candidate.password, true) && validWifiPassword(candidate.password);
@@ -310,7 +332,8 @@ void dispatch(Settings &s, Alarm &alarm, uint32_t ms) {
     Json parsed(cJSON_ParseWithOpts(body, nullptr, true), cJSON_Delete);
     if (!parsed) { error(400, "invalid_json"); return; }
     Fields fields(parsed.get());
-    if (id == Endpoint::Alarm || id == Endpoint::Buzzer || id == Endpoint::Led || id == Endpoint::Wifi) {
+    if (id == Endpoint::Alarm || id == Endpoint::Buzzer || id == Endpoint::Led ||
+        id == Endpoint::Rgb || id == Endpoint::Wifi) {
         writeConfig(id, fields, s, alarm);
         return;
     }
@@ -331,6 +354,10 @@ void dispatch(Settings &s, Alarm &alarm, uint32_t ms) {
         case Endpoint::TestLed:
             if (state != AlarmState::Idle) { error(409, "alarm_active"); return; }
             testLed(s.alarm, ms);
+            break;
+        case Endpoint::TestRgb:
+            if (state != AlarmState::Idle) { error(409, "alarm_active"); return; }
+            testRgb(s.rgb, ms);
             break;
         case Endpoint::TestStop: stopTests(); break;
         case Endpoint::Stop:

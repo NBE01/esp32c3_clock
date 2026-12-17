@@ -46,6 +46,7 @@ def expect_off():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--save-led", action="store_true", help="change and restore LED brightness")
+    parser.add_argument("--save-rgb", action="store_true", help="change and restore RGB settings")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--exit", action="store_true", help="end CONFIG_MODE and verify HTTP shutdown")
     modes.add_argument("--timeout", action="store_true", help="poll without writes until CONFIG_MODE expires")
@@ -57,9 +58,13 @@ def main():
     assert (status, location) == (302, ORIGIN + "/")
     s = expect(200, "/api/status")
     assert s["wifiState"] == "CONFIG_MODE"
+    assert "rgbOn" in s
     config = expect(200, "/api/config")
     token = config["csrfToken"]
     assert "password" not in config["wifi"] and "hasPassword" in config["wifi"]
+    assert set(config["rgb"]) == {
+        "enabled", "red", "green", "blue", "brightness", "pattern", "preEnabled", "preMinutes"
+    }
     expect(404, "/api/missing")
     expect(404, "/api/config/reset")
     expect(403, "/api/led", "PUT", config["led"], token, origin="http://foreign.example")
@@ -67,6 +72,13 @@ def main():
     expect(400, "/api/led", "PUT", b'{"brightness":}', token)
     expect(413, "/api/led", "PUT", b" " * 1025, token)
     expect(400, "/api/led", "PUT", {**config["led"], "brightness": 101}, token)
+    rgb = config["rgb"]
+    expect(400, "/api/rgb", "PUT", {**rgb, "red": 256}, token)
+    expect(400, "/api/rgb", "PUT", {**rgb, "brightness": 101}, token)
+    expect(400, "/api/rgb", "PUT", {**rgb, "pattern": 3}, token)
+    expect(400, "/api/rgb", "PUT", {**rgb, "preMinutes": 3}, token)
+    expect(400, "/api/rgb", "PUT", {k: v for k, v in rgb.items() if k != "blue"}, token)
+    expect(400, "/api/rgb", "PUT", {**rgb, "extra": 1}, token)
     expect(400, "/api/alarm", "PUT", {**config["alarm"], "weekly": True, "days": 0}, token)
     expect(400, "/api/time", "PUT", {"epoch": 0}, token)
     assert expect(200, "/api/config") == config
@@ -82,12 +94,23 @@ def main():
             expect(200, "/api/led", "PUT", old, token)
         assert expect(200, "/api/config")["led"] == old
         print("PASS LED save, readback and restoration")
+    if args.save_rgb:
+        old = config["rgb"]
+        new = {**old, "brightness": (old["brightness"] + 1) % 101}
+        expect(200, "/api/rgb", "PUT", new, token)
+        try:
+            assert expect(200, "/api/config")["rgb"] == new
+        finally:
+            expect(200, "/api/rgb", "PUT", old, token)
+        assert expect(200, "/api/config")["rgb"] == old
+        print("PASS RGB save, readback and restoration")
     if args.reset:
         expect(200, "/api/config/reset", "POST", {}, token)
         defaults = expect(200, "/api/config")
         assert not defaults["alarm"]["enabled"] and defaults["alarm"]["hour"] == 7
         assert not defaults["wifi"]["ssid"] and not defaults["wifi"]["hasPassword"]
         assert defaults["led"]["brightness"] == 70 and not defaults["led"]["preEnabled"]
+        assert not defaults["rgb"]["enabled"] and defaults["rgb"]["brightness"] == 100
         print("PASS reset to defaults")
     if args.exit:
         expect(200, "/api/config/exit", "POST", {}, token)

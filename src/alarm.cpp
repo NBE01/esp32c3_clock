@@ -1,4 +1,5 @@
 #include "alarm.h"
+#include "rgb_control.h"
 #include <algorithm>
 
 namespace {
@@ -103,8 +104,11 @@ void Alarm::update(int64_t now, bool valid, uint32_t ms) {
         }
     }
     const auto at = next(now, valid);
-    if (a.ledEnabled && a.preEnabled && a.preMinutes && at > now &&
-        at - now <= a.preMinutes * 60) {
+    const bool ledPre = a.ledEnabled && a.preEnabled && a.preMinutes;
+    const bool rgbPre = settings_.rgb.enabled && settings_.rgb.preEnabled &&
+        settings_.rgb.preMinutes > 0;
+    if (at > now && ((ledPre && at - now <= a.preMinutes * 60) ||
+        (rgbPre && at - now <= settings_.rgb.preMinutes * 60))) {
         preAt_ = at;
         state_ = AlarmState::PreAlarm;
     } else {
@@ -143,9 +147,14 @@ void Alarm::settingsChanged(bool scheduleChanged, bool explicitlyDisabled) {
 uint8_t Alarm::preBrightness(int64_t now) const {
     const auto &a = settings_.alarm;
     const int64_t duration = a.preMinutes * 60;
-    if (state_ != AlarmState::PreAlarm || !duration) return 0;
+    if (state_ != AlarmState::PreAlarm || !duration || !a.ledEnabled || !a.preEnabled) return 0;
     const auto seconds = std::max<int64_t>(0, std::min(duration, duration - (preAt_ - now)));
     return static_cast<uint8_t>(a.brightness * seconds / duration);
+}
+
+uint8_t Alarm::rgbPreBrightness(int64_t now) const {
+    if (state_ != AlarmState::PreAlarm) return 0;
+    return rgbPrePercent(settings_.rgb, now, preAt_);
 }
 
 uint32_t Alarm::snoozeSeconds(uint32_t ms) const {

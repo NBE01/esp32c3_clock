@@ -74,6 +74,25 @@ form,.stack{display:grid;gap:.75rem}label{display:block}input:not([type=checkbox
 </form>
 </section>
 <section>
+<h2>RGBテープLED</h2>
+<form id="rgb">
+  <label><input type="checkbox" name="enabled"> アラーム時に点灯する</label>
+  <div class="row">
+    <label>赤 <input type="number" name="red" min="0" max="255"></label>
+    <label>緑 <input type="number" name="green" min="0" max="255"></label>
+    <label>青 <input type="number" name="blue" min="0" max="255"></label>
+  </div>
+  <label for="rgbBrightness">輝度 <output id="rgbBrightnessValue" for="rgbBrightness"></output></label>
+  <input id="rgbBrightness" type="range" name="brightness" min="0" max="100">
+  <label>点灯パターン <select name="pattern"><option value="0">常時点灯</option><option value="1">点滅</option><option value="2">フェード</option></select></label>
+  <label><input type="checkbox" name="preEnabled"> 事前に点灯する</label>
+  <label>事前点灯時間 <select name="preMinutes"><option value="0">なし</option><option value="5">5分</option><option value="10">10分</option><option value="15">15分</option><option value="30">30分</option></select></label>
+  <div class="actions"><button class="primary">RGBを保存</button>
+    <button type="button" data-post="test/rgb">テスト点灯</button>
+    <button type="button" data-post="test/stop">テスト停止</button></div>
+</form>
+</section>
+<section>
 <h2>Wi-FiとNTP</h2>
 <form id="wifi">
   <label>Wi-Fi SSID（2.4GHz） <input name="ssid" autocomplete="off" maxlength="32"></label>
@@ -136,7 +155,7 @@ form,.stack{display:grid;gap:.75rem}label{display:block}input:not([type=checkbox
   }
   function applyConfig(c) {
     token = c.csrfToken;
-    for (const section of ['alarm','buzzer','led','wifi']) {
+    for (const section of ['alarm','buzzer','led','rgb','wifi']) {
       for (const key of Object.keys(c[section])) {
         const input = field(section, key);
         if (input) {
@@ -158,6 +177,7 @@ form,.stack{display:grid;gap:.75rem}label{display:block}input:not([type=checkbox
     id('days').disabled = value('alarm','mode') !== 'weekly';
     field('wifi','password').disabled = !checked('wifi','changePassword');
     id('brightnessValue').textContent = value('led','brightness') + '%';
+    id('rgbBrightnessValue').textContent = value('rgb','brightness') + '%';
   }
   function availability() {
     document.querySelectorAll('button').forEach(button => {button.disabled = !loaded || busy || ended;});
@@ -229,6 +249,22 @@ form,.stack{display:grid;gap:.75rem}label{display:block}input:not([type=checkbox
     put('led',{enabled:checked('led','enabled'),brightness,pattern:Number(value('led','pattern')),
       preEnabled:checked('led','preEnabled'),preMinutes:Number(value('led','preMinutes'))});
   });
+  onSave('rgb', () => {
+    const redText = value('rgb','red'), greenText = value('rgb','green'),
+      blueText = value('rgb','blue'), brightnessText = value('rgb','brightness');
+    const red = Number(redText), green = Number(greenText),
+      blue = Number(blueText), brightness = Number(brightnessText);
+    if (redText === '' || greenText === '' || blueText === '' || brightnessText === '' ||
+        !Number.isInteger(red) || red < 0 || red > 255 ||
+        !Number.isInteger(green) || green < 0 || green > 255 ||
+        !Number.isInteger(blue) || blue < 0 || blue > 255 ||
+        !Number.isInteger(brightness) || brightness < 0 || brightness > 100) {
+      message('RGBの色は0〜255、輝度は0〜100の整数で入力してください。'); return;
+    }
+    put('rgb',{enabled:checked('rgb','enabled'),red,green,blue,brightness,
+      pattern:Number(value('rgb','pattern')),preEnabled:checked('rgb','preEnabled'),
+      preMinutes:Number(value('rgb','preMinutes'))});
+  });
   const reload = async () => applyConfig(await request('config'));
   async function reloadWifi() {
     const c = (await request('config')).wifi;
@@ -274,13 +310,15 @@ form,.stack{display:grid;gap:.75rem}label{display:block}input:not([type=checkbox
   document.querySelectorAll('[data-post]').forEach(button => {
     const path = button.getAttribute('data-post');
     const text = {'ntp/sync':'設定モード終了後に同期します。','test/buzzer':'テスト鳴動を開始しました。',
-      'test/led':'テスト点灯を開始しました。','test/stop':'テストを停止しました。',
+      'test/led':'テスト点灯を開始しました。','test/rgb':'テスト点灯を開始しました。',
+      'test/stop':'テストを停止しました。',
       'alarm/stop':'アラームを停止しました。','alarm/snooze':'操作を受け付けました。'};
     button.onclick = () => post(path,text[path]);
   });
   field('alarm','mode').onchange = updateInputs;
   field('wifi','changePassword').onchange = updateInputs;
   id('brightness').oninput = updateInputs;
+  id('rgbBrightness').oninput = updateInputs;
   availability();
   poll();
   setInterval(countdown,1000);

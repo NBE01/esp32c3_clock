@@ -49,9 +49,41 @@ bool validWifiPassword(const char *password) {
     return true;
 }
 
+bool validRgbSettings(const RgbSettings &r) {
+    // red/green/blue are uint8_t, so they are inherently 0..255.
+    return r.enabled <= 1 && r.brightness <= 100 &&
+        static_cast<unsigned>(r.pattern) <= 2 && r.preEnabled <= 1 &&
+        (r.preMinutes == 0 || r.preMinutes == 5 || r.preMinutes == 10 ||
+        r.preMinutes == 15 || r.preMinutes == 30);
+}
+
+bool upgradeLegacySettings(const LegacySettings &legacy, Settings &out) {
+    if (legacy.version != 1) return false;
+    Settings candidate;
+    candidate.version = 2;
+    candidate.alarm = legacy.alarm;
+    candidate.handledThrough = legacy.handledThrough;
+    memcpy(candidate.ssid, legacy.ssid, sizeof candidate.ssid);
+    memcpy(candidate.password, legacy.password, sizeof candidate.password);
+    memcpy(candidate.ntp, legacy.ntp, sizeof candidate.ntp);
+    candidate.rgb = RgbSettings();
+    if (!validSettings(candidate)) return false;
+    out = candidate;
+    return true;
+}
+
+bool migrateLegacySettings(const LegacySettings &legacy, Settings &out,
+                           bool (*save)(const Settings &), bool &saved) {
+    Settings candidate;
+    if (!upgradeLegacySettings(legacy, candidate)) return false;
+    out = candidate;
+    saved = save(candidate);
+    return true;
+}
+
 bool validSettings(const Settings &s) {
     const auto &a = s.alarm;
-    return s.version == 1 && a.enabled <= 1 && a.weekly <= 1 && a.hour <= 23 && a.minute <= 59 &&
+    return s.version == 2 && a.enabled <= 1 && a.weekly <= 1 && a.hour <= 23 && a.minute <= 59 &&
         a.days <= 127 && (!a.weekly || a.days) &&
         (a.enabled && !a.weekly ? a.onceAt >= kMinManualEpoch && a.onceAt <= INT32_MAX &&
             (a.onceAt + 9 * 3600) % 86400 == a.hour * 3600 + a.minute * 60 : a.onceAt == 0) &&
@@ -66,5 +98,6 @@ bool validSettings(const Settings &s) {
         s.handledThrough <= INT32_MAX && s.handledThrough % 60 == 0)) &&
         memchr(s.ssid, 0, sizeof s.ssid) && memchr(s.password, 0, sizeof s.password) &&
         (*s.ssid || !*s.password) && validWifiPassword(s.password) &&
-        memchr(s.ntp, 0, sizeof s.ntp) && validNtpHost(s.ntp);
+        memchr(s.ntp, 0, sizeof s.ntp) && validNtpHost(s.ntp) &&
+        validRgbSettings(s.rgb);
 }

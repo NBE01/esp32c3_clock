@@ -1,7 +1,10 @@
 #pragma once
 
-#include "alarm.h"
+#include "controls.h"
 
 void beginDisplay();
-void updateDisplay(const Settings &settings, const Alarm &alarm, int64_t now,
-                   uint32_t ms, bool showPortal, bool showNext);
+void enableDisplay();
+void disableDisplay();
+void startPortalScroll(uint32_t ms);
+void updateDisplay(const Settings &settings, const Alarm &alarm, const AlarmEditor &editor,
+    int64_t now, uint32_t ms, const char *notice, bool showNext);

@@ -16,6 +16,7 @@ void beginNetwork();
 void tickNetwork(const Settings &settings, uint32_t ms);
 bool beginConfig();
 void endConfig();
+void suspendNetwork();
 void requestSync();
 void configActivity(uint32_t ms);
 uint32_t configSeconds(uint32_t ms);

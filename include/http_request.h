@@ -32,3 +32,10 @@ bool trustedMutation(const HttpRequest &request, const char *token);
 bool portalHost(const char *host);
 bool apiPath(const char *target);
 bool flatJson(const char *body);
+
+enum class Endpoint {
+    Unknown, Status, Config, Audio, Led, Display, Behavior, Wifi, Time, TestAudio, TestLed,
+    TestStop, Sync, Reset, Exit
+};
+
+Endpoint endpoint(const HttpRequest &request);

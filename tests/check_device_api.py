@@ -49,14 +49,14 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--exit", action="store_true", help="end CONFIG_MODE and verify HTTP shutdown")
     modes.add_argument("--timeout", action="store_true", help="poll without writes until CONFIG_MODE expires")
-    modes.add_argument("--reset", action="store_true", help="erase settings and history on a test unit")
+    modes.add_argument("--reset", action="store_true", help="reset Web settings on a test unit")
     args = parser.parse_args()
 
     expect(200, "/")
     status, _, location = exchange("/generate_204", host="connectivitycheck.example")
     assert (status, location) == (302, ORIGIN + "/")
     s = expect(200, "/api/status")
-    assert s["wifiState"] == "CONFIG_MODE"
+    assert s["wifiState"] == "CONFIG_MODE" and s["usbPowered"]
     config = expect(200, "/api/config")
     token = config["csrfToken"]
     assert "password" not in config["wifi"] and "hasPassword" in config["wifi"]
@@ -67,14 +67,20 @@ def main():
     expect(400, "/api/led", "PUT", b'{"brightness":}', token)
     expect(413, "/api/led", "PUT", b" " * 1025, token)
     expect(400, "/api/led", "PUT", {**config["led"], "brightness": 101}, token)
-    expect(400, "/api/alarm", "PUT", {**config["alarm"], "weekly": True, "days": 0}, token)
+    expect(404, "/api/alarm", "PUT", config["alarm"], token)
+    expect(404, "/api/alarm/stop", "POST", {}, token)
+    expect(404, "/api/alarm/snooze", "POST", {}, token)
+    expect(400, "/api/led", "PUT", {**config["led"], "hour": 8}, token)
+    expect(400, "/api/display", "PUT", {**config["display"], "brightness": config["maxIntensity"] + 1}, token)
+    expect(400, "/api/audio", "PUT", {**config["audio"], "volume": 101}, token)
+    expect(400, "/api/behavior", "PUT", {**config["behavior"], "days": 0}, token)
     expect(400, "/api/time", "PUT", {"epoch": 0}, token)
     assert expect(200, "/api/config") == config
     print("PASS routing, rejected requests, unchanged configuration and password redaction")
 
     if args.save_led:
         old = config["led"]
-        new = {**old, "brightness": (old["brightness"] + 1) % 101}
+        new = {**old, "brightness": (old["brightness"] + 1) % (config["maxIntensity"] + 1)}
         expect(200, "/api/led", "PUT", new, token)
         try:
             assert expect(200, "/api/config")["led"] == new
@@ -85,9 +91,10 @@ def main():
     if args.reset:
         expect(200, "/api/config/reset", "POST", {}, token)
         defaults = expect(200, "/api/config")
-        assert not defaults["alarm"]["enabled"] and defaults["alarm"]["hour"] == 7
+        assert defaults["alarm"] == config["alarm"]
         assert not defaults["wifi"]["ssid"] and not defaults["wifi"]["hasPassword"]
-        assert defaults["led"]["brightness"] == 70 and not defaults["led"]["preEnabled"]
+        assert defaults["led"]["brightness"] == 1 and defaults["led"]["preEnabled"]
+        assert not defaults["display"]["enabled"] and defaults["audio"]["volume"] == 25
         print("PASS reset to defaults")
     if args.exit:
         expect(200, "/api/config/exit", "POST", {}, token)

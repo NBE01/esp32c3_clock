@@ -1,9 +1,12 @@
 #include "alarm.h"
+#include "controls.h"
 #include "http_request.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include <string>
+
+void hardwareLogic();
 
 namespace {
 constexpr int64_t kMidnight = 1767193200;  // 2026-01-01 Thu 00:00 JST.
@@ -28,6 +31,7 @@ Settings defaults() {
 
 Settings single(int64_t at = kAt, uint8_t hour = 7) {
     auto s = defaults();
+    s.alarm.preEnabled = 0;
     s.alarm.enabled = 1;
     s.alarm.hour = hour;
     s.alarm.onceAt = at;
@@ -36,6 +40,7 @@ Settings single(int64_t at = kAt, uint8_t hour = 7) {
 
 Settings weekly(uint8_t days = 1 << 4) {
     auto s = defaults();
+    s.alarm.preEnabled = 0;
     s.alarm.enabled = 1;
     s.alarm.weekly = 1;
     s.alarm.days = days;
@@ -113,13 +118,19 @@ void preAlarmAcrossMidnight() {
     settings.alarm.hour = 0;
     settings.alarm.preEnabled = 1;
     settings.alarm.preMinutes = 10;
+    settings.alarm.brightness = 3;
+    settings.alarm.audioPreEnabled = 1;
+    settings.alarm.audioPreMinutes = 5;
+    settings.alarm.volume = 80;
     Alarm alarm(settings, save);
     alarm.update(kMidnight - 601, true, 1);
     assert(alarm.state() == AlarmState::Idle);
     alarm.update(kMidnight - 600, true, 2);
-    assert(alarm.state() == AlarmState::PreAlarm && alarm.preBrightness(kMidnight - 600) == 0);
+    assert(alarm.state() == AlarmState::PreAlarm && alarm.brightness(kMidnight - 600) == 0 && alarm.volume(kMidnight - 600) == 0);
     alarm.update(kMidnight - 300, true, 3);
-    assert(alarm.preBrightness(kMidnight - 300) == 35);
+    assert(alarm.brightness(kMidnight - 300) == 1 && alarm.volume(kMidnight - 300) == 0);
+    alarm.update(kMidnight - 150, true, 3);
+    assert(alarm.brightness(kMidnight - 150) == 2 && alarm.volume(kMidnight - 150) == 40);
     assert(alarm.stop());
     alarm.update(kMidnight, true, 4);
     assert(alarm.state() == AlarmState::Idle && settings.alarm.enabled && writes == 1);
@@ -132,6 +143,7 @@ void preAlarmAcrossMidnight() {
     assert(another.state() == AlarmState::PreAlarm);
     another.update(kMidnight, true, 3);
     assert(another.state() == AlarmState::Ringing && !one.alarm.enabled);
+    assert(another.brightness(kMidnight) == one.alarm.brightness && another.volume(kMidnight) == one.alarm.volume);
 
     auto noLed = single(kMidnight, 0);
     noLed.alarm.ledEnabled = 0;
@@ -140,6 +152,17 @@ void preAlarmAcrossMidnight() {
     Alarm silentPre(noLed, save);
     silentPre.update(kMidnight - 120, true, 0);
     assert(silentPre.state() == AlarmState::Idle);
+    noLed.alarm.audioPreEnabled = 1;
+    noLed.alarm.audioPreMinutes = 5;
+    noLed.alarm.volume = 0;
+    silentPre.update(kMidnight - 120, true, 6);
+    assert(silentPre.state() == AlarmState::Idle);
+    noLed.alarm.volume = 100;
+    silentPre.update(kMidnight - 120, true, 7);
+    assert(silentPre.state() == AlarmState::PreAlarm && silentPre.brightness(kMidnight - 120) == -1);
+    assert(silentPre.volume(kMidnight - 120) == 60 && silentPre.preElapsedMs(kMidnight - 120) == 180000);
+    assert(silentPre.snooze(8));
+    assert(silentPre.state() == AlarmState::Snooze && !noLed.alarm.enabled);
 }
 
 void singleSnoozeAndRollover() {
@@ -170,10 +193,10 @@ void durationAndSnapshot() {
     uint32_t ms = UINT32_MAX - 500;
     alarm.update(kAt, true, ms);
     settings.alarm.ringMinutes = 10;
-    settings.alarm.buzzer = BuzzerPattern::Escalating;
+    settings.alarm.audio = AudioPattern::Rising;
     alarm.settingsChanged(false, false);
     alarm.update(kAt - kDay, true, ms + 59999);
-    assert(alarm.state() == AlarmState::Ringing && alarm.active().buzzer == BuzzerPattern::Normal);
+    assert(alarm.state() == AlarmState::Ringing && alarm.active().audio == AudioPattern::Pulse);
     alarm.update(kAt + kDay, true, ms + 60000);
     assert(alarm.state() == AlarmState::Idle);
 
@@ -193,16 +216,20 @@ void durationAndSnapshot() {
 
 void storageFailure() {
     auto settings = single();
+    persisted = settings;
     Alarm alarm(settings, save);
     rejectSave = true;
     alarm.update(kAt, true, 0);
     assert(alarm.state() == AlarmState::Idle && alarm.storageError() && writes == 1);
     assert(settings.alarm.enabled && settings.alarm.onceAt == kAt && settings.handledThrough == 0);
+    assert(persisted.alarm.enabled && persisted.alarm.onceAt == kAt && persisted.handledThrough == 0);
     alarm.update(kAt + 1, true, 1);
     assert(writes == 1);
     rejectSave = false;
-    alarm.reset();
-    assert(!alarm.storageError());
+    settings = single(kAt + kDay);
+    alarm.settingsChanged(true, false);
+    alarm.update(kAt + kDay, true, 2);
+    assert(!alarm.storageError() && alarm.state() == AlarmState::Ringing && writes == 2);
 }
 
 void settingsValidation() {
@@ -228,11 +255,132 @@ void settingsValidation() {
     s = single(kAt + 1);
     assert(!validSettings(s));
     s = good;
-    s.version = 2;
+    s.version = 1;
     assert(!validSettings(s));
     assert(validWifiPassword("") && validWifiPassword("password123") && !validWifiPassword("short"));
     assert(validNtpHost("ntp.example.org") && validNtpHost("192.168.1.1") &&
         !validNtpHost("192.168.1.999") && !validNtpHost("http://example.org") && !validNtpHost("-bad.host"));
+}
+
+void physicalControls() {
+    Buttons buttons;
+    buttons.begin(1);
+    assert(buttons.poll(1, 4000).press == Press::None);
+    buttons.poll(0, 4010);
+    assert(buttons.poll(0, 4040).press == Press::None);
+    buttons.poll(1, 4100);
+    buttons.poll(0, 4110);
+    assert(buttons.poll(0, 4140).press == Press::None);
+    buttons.poll(1, 4150);
+    buttons.poll(1, 4180);
+    assert(buttons.poll(1, 7179).press == Press::None);
+    assert(buttons.poll(1, 7180).press == Press::Long);
+    buttons.poll(0, 7190);
+    assert(buttons.poll(0, 7220).press == Press::None);
+    buttons.poll(3, 7300);
+    buttons.poll(3, 7330);
+    buttons.poll(2, 7340);
+    buttons.poll(2, 7370);
+    buttons.poll(0, 7380);
+    assert(buttons.poll(0, 7410).press == Press::None);
+    buttons.poll(4, 7500, true);
+    assert(buttons.poll(4, 7530, true).button == Button::Minus);
+    buttons.poll(0, 7540);
+    assert(buttons.poll(0, 7570).press == Press::None);
+    buttons.poll(2, UINT32_MAX - 20);
+    buttons.poll(2, 9);
+    buttons.poll(0, 20);
+    assert(buttons.poll(0, 50).button == Button::Plus);
+
+    auto settings = defaults();
+    Alarm alarm(settings, save);
+    AlarmEditor editor;
+    editor.begin(settings.alarm);
+    editor.adjust(-1);
+    assert(editor.draft().hour == 6);
+    editor.advance();
+    editor.adjust(-1);
+    assert(editor.draft().minute == 59);
+    editor.advance();
+    editor.adjust(1);
+    editor.advance();
+    editor.adjust(1);  // Sunday
+    assert(editor.open() && editor.field() == 3 && editor.draft().weekly && (editor.draft().days & 1));
+    auto registration = editor.draft();
+    registration.enabled = 1;
+    rejectSave = true;
+    assert(!saveRegistration(settings, alarm, registration, true, kAt, save) && !settings.alarm.enabled);
+    rejectSave = false;
+    assert(saveRegistration(settings, alarm, registration, false, kAt, save));
+    assert(settings.alarm.enabled && settings.alarm.weekly && settings.alarm.minute == 59);
+    registration.weekly = 0;
+    assert(!saveRegistration(settings, alarm, registration, false, kAt, save));
+    assert(saveRegistration(settings, alarm, registration, true, kAt, save));
+    assert(settings.alarm.onceAt == kMidnight + kDay + 6 * 3600 + 59 * 60);
+    const auto reserved = settings.alarm.onceAt;
+    assert(saveRegistration(settings, alarm, registration, false, kAt, save));
+    assert(settings.alarm.onceAt == reserved);
+    editor.close();
+    assert(!editor.open());
+}
+
+void settingsMigration() {
+    // Captured byte layout for version 1. Offsets match the ESP32-C3 ABI.
+    uint8_t legacy[392] = {};
+    legacy[0] = 1;
+    memcpy(legacy + 8, &kAt, sizeof kAt);
+    const uint8_t oldAlarm[] = {1, 7, 0, 0, 0x3e, 1, 10, 3, 2, 1, 70, 2, 1, 15};
+    memcpy(legacy + 16, oldAlarm, sizeof oldAlarm);
+    const int64_t handled = kAt - kDay;
+    memcpy(legacy + 32, &handled, sizeof handled);
+    memcpy(legacy + 40, "test-network", sizeof "test-network");
+    memcpy(legacy + 73, "test-password", sizeof "test-password");
+    memcpy(legacy + 138, "pool.ntp.org", sizeof "pool.ntp.org");
+    Settings s;
+    assert(decodeSettings(legacy, sizeof legacy, s));
+    assert(s.version == kSettingsVersion && s.alarm.onceAt == kAt && s.handledThrough == handled);
+    assert(s.alarm.enabled && !s.alarm.weekly && s.alarm.snoozeMinutes == 10 && s.alarm.ringMinutes == 3);
+    assert(s.alarm.preEnabled && s.alarm.preMinutes == 15 && s.alarm.brightness == 1);
+    assert(s.alarm.audio == AudioPattern::Pulse && s.alarm.volume == 25 && !s.displayEnabled);
+    assert(strcmp(s.ssid, "test-network") == 0 && strcmp(s.password, "test-password") == 0);
+    assert(strcmp(s.ntp, "pool.ntp.org") == 0);
+    const auto reset = resetWebSettings(s, defaults());
+    assert(reset.alarm.enabled && reset.alarm.onceAt == kAt && reset.handledThrough == handled);
+    assert(!reset.ssid[0] && reset.alarm.snoozeMinutes == 5);
+    StoredSettings stored{};
+    encodeSettings(s, stored);
+    assert(decodeSettings(&stored, sizeof stored, s));
+    stored.settings.alarm.minute ^= 1;
+    assert(!decodeSettings(&stored, sizeof stored, s) && s.alarm.minute == 0);
+    auto higherCeiling = s;
+    higherCeiling.alarm.brightness = 15;
+    encodeSettings(higherCeiling, stored);
+    assert(decodeSettings(&stored, sizeof stored, s));
+    assert(s.alarm.brightness == kMaxIntensity && s.alarm.onceAt == kAt);
+    legacy[0] = 9;
+    assert(!decodeSettings(legacy, sizeof legacy, s));
+}
+
+void batteryTimeline() {
+    UsbPower power;
+    assert(!power.update(true, UINT32_MAX - 99));
+    assert(!power.update(false, UINT32_MAX - 40));
+    assert(!power.update(true, UINT32_MAX - 30));
+    assert(!power.update(true, 218));
+    assert(power.update(true, 219) && power.present());
+    assert(power.update(false, 220) && !power.present());
+
+    auto s = single();
+    s.alarm.ringMinutes = 1;
+    Alarm alarm(s, save);
+    alarm.update(kAt, true, 1000);
+    assert(alarm.state() == AlarmState::Ringing && alarm.brightness(kAt) == s.alarm.brightness);
+    alarm.update(kAt + 60, true, 61000);
+    assert(alarm.state() == AlarmState::Idle && !s.alarm.enabled);
+    power.update(true, 65000);
+    power.update(true, 65250);
+    alarm.update(kAt + 64, true, 65250);
+    assert(power.present() && alarm.brightness(kAt + 64) == -1 && writes == 1);
 }
 
 void feed(HttpRequest &r, const std::string &bytes) {
@@ -257,6 +405,19 @@ void framingAndOrigin() {
         "Sec-Fetch-Site: cross-site\r\n\r\n");
     assert(!trustedMutation(r, "abc123"));
     assert(apiPath("/api/unknown") && apiPath("/api") && !apiPath("/generate_204"));
+}
+
+void webRoutesKeepRegistrationReadOnly() {
+    for (const char *path : {"/api/alarm", "/api/alarm/stop", "/api/alarm/snooze"}) {
+        for (const char *method : {"GET", "PUT", "POST"}) {
+            HttpRequest r;
+            feed(r, std::string(method) + " " + path + " HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n");
+            assert(r.complete() && endpoint(r) == Endpoint::Unknown);
+        }
+    }
+    HttpRequest r;
+    feed(r, "PUT /api/audio HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n");
+    assert(endpoint(r) == Endpoint::Audio);
 }
 
 void rejectedHttp() {
@@ -303,7 +464,12 @@ int main() {
         {"ring timeout and settings snapshot", durationAndSnapshot},
         {"storage failure", storageFailure},
         {"settings range and shape", settingsValidation},
+        {"physical controls and registration", physicalControls},
+        {"NVS migration, validation and web reset", settingsMigration},
+        {"USB stability and battery alarm timeline", batteryTimeline},
+        {"mocked USB, FC16 reinitialization and PWM audio", hardwareLogic},
         {"HTTP framing, API boundary and origin", framingAndOrigin},
+        {"read-only web alarm registration", webRoutesKeepRegistrationReadOnly},
         {"rejected HTTP framing and size", rejectedHttp},
         {"strict JSON syntax", jsonSyntax}
     };

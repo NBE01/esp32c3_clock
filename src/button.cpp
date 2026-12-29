@@ -1,39 +1,21 @@
 #include "controls.h"
-#include "config.h"
 #include <Arduino.h>
 
 namespace {
-bool raw, stable, armed, longReported;
-uint32_t changed, pressed;
+Buttons buttons;
+constexpr int pins[] = {kSetPin, kPlusPin, kMinusPin};
+
+uint8_t readButtons() {
+    uint8_t mask = 0;
+    for (unsigned i = 0; i < 3; ++i)
+        if (digitalRead(pins[i]) == LOW) mask |= 1U << i;
+    return mask;
+}
 }
 
-void beginButton() {
-    pinMode(kButtonPin, INPUT_PULLUP);
-    raw = stable = digitalRead(kButtonPin) == LOW;
-    armed = !stable;
-    changed = millis();
+void beginButtons() {
+    for (int pin : pins) pinMode(pin, INPUT_PULLUP);
+    buttons.begin(readButtons());
 }
 
-Press pollButton(uint32_t ms) {
-    const bool down = digitalRead(kButtonPin) == LOW;
-    if (down != raw) {
-        raw = down;
-        changed = ms;
-    }
-    if (stable != raw && ms - changed >= kButtonDebounceMs) {
-        stable = raw;
-        if (stable) {
-            pressed = ms;
-            longReported = false;
-        } else {
-            const bool shortPress = armed && !longReported;
-            armed = true;
-            if (shortPress) return Press::Short;
-        }
-    }
-    if (stable && raw && armed && !longReported && ms - pressed >= kButtonLongMs) {
-        longReported = true;
-        return Press::Long;
-    }
-    return Press::None;
-}
+ButtonEvent pollButtons(uint32_t ms, bool alarmActive) { return buttons.poll(readButtons(), ms, alarmActive); }

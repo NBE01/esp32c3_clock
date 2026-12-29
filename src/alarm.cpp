@@ -16,6 +16,10 @@ bool runsOn(const AlarmSettings &a, int64_t day) {
     return (a.days & (1U << ((day + 4) % 7))) != 0;  // Epoch day was Thursday.
 }
 
+bool inLead(bool enabled, bool preEnabled, uint8_t minutes, int64_t remaining) {
+    return enabled && preEnabled && remaining > 0 && remaining <= minutes * 60;
+}
+
 int64_t latestWeekly(const AlarmSettings &a, int64_t now) {
     const auto day = localDay(now);
     for (int offset = 0; offset <= 7; ++offset) {
@@ -94,8 +98,13 @@ void Alarm::update(int64_t now, bool valid, uint32_t ms) {
             if (consume(due)) {
                 preAt_ = 0;
                 snoozes_ = 0;
-                started_ = ms;
-                state_ = AlarmState::Ringing;
+                const auto lateMs = static_cast<uint32_t>(now - due) * 1000;
+                if (lateMs < active_.ringMinutes * kMinuteMs) {
+                    started_ = ms - lateMs;
+                    state_ = AlarmState::Ringing;
+                } else {
+                    clear();
+                }
                 return;
             }
         } else if (!a.weekly || (previous && due > previous)) {
@@ -103,8 +112,10 @@ void Alarm::update(int64_t now, bool valid, uint32_t ms) {
         }
     }
     const auto at = next(now, valid);
-    if (a.ledEnabled && a.preEnabled && a.preMinutes && at > now &&
-        at - now <= a.preMinutes * 60) {
+    const auto remaining = at - now;
+    if (inLead(a.ledEnabled, a.preEnabled, a.preMinutes, remaining) ||
+        inLead(a.audioEnabled && a.volume, a.audioPreEnabled, a.audioPreMinutes, remaining)) {
+        active_ = a;
         preAt_ = at;
         state_ = AlarmState::PreAlarm;
     } else {
@@ -118,15 +129,21 @@ bool Alarm::stop() {
     return saved;
 }
 
-void Alarm::snooze(uint32_t ms) {
-    if (state_ != AlarmState::Ringing) return;
+bool Alarm::snooze(uint32_t ms) {
+    if (state_ != AlarmState::Ringing && state_ != AlarmState::PreAlarm) return true;
+    if (state_ == AlarmState::PreAlarm && !consume(preAt_)) {
+        clear();
+        return false;
+    }
     if (!active_.snoozeEnabled || !active_.snoozeMinutes || snoozes_ >= kMaxSnoozes) {
         clear();
-        return;
+        return true;
     }
     ++snoozes_;
     started_ = ms;
     state_ = AlarmState::Snooze;
+    preAt_ = 0;
+    return true;
 }
 
 void Alarm::clear() {
@@ -140,12 +157,31 @@ void Alarm::settingsChanged(bool scheduleChanged, bool explicitlyDisabled) {
     if (explicitlyDisabled || (scheduleChanged && state_ == AlarmState::PreAlarm)) clear();
 }
 
-uint8_t Alarm::preBrightness(int64_t now) const {
-    const auto &a = settings_.alarm;
-    const int64_t duration = a.preMinutes * 60;
-    if (state_ != AlarmState::PreAlarm || !duration) return 0;
-    const auto seconds = std::max<int64_t>(0, std::min(duration, duration - (preAt_ - now)));
-    return static_cast<uint8_t>(a.brightness * seconds / duration);
+int Alarm::brightness(int64_t now) const {
+    if (!active_.ledEnabled) return -1;
+    if (state_ == AlarmState::Ringing) return active_.brightness;
+    const auto remaining = preAt_ - now;
+    if (state_ != AlarmState::PreAlarm ||
+        !inLead(true, active_.preEnabled, active_.preMinutes, remaining)) return -1;
+    const auto duration = active_.preMinutes * 60;
+    return static_cast<int>(active_.brightness * (duration - remaining) / duration);
+}
+
+uint8_t Alarm::volume(int64_t now) const {
+    if (!active_.audioEnabled) return 0;
+    if (state_ == AlarmState::Ringing) return active_.volume;
+    const auto remaining = preAt_ - now;
+    if (state_ != AlarmState::PreAlarm ||
+        !inLead(true, active_.audioPreEnabled, active_.audioPreMinutes, remaining)) return 0;
+    const auto duration = active_.audioPreMinutes * 60;
+    return static_cast<uint8_t>(active_.volume * (duration - remaining) / duration);
+}
+
+uint32_t Alarm::preElapsedMs(int64_t now) const {
+    const auto remaining = preAt_ - now;
+    if (state_ != AlarmState::PreAlarm ||
+        !inLead(true, active_.audioPreEnabled, active_.audioPreMinutes, remaining)) return 0;
+    return static_cast<uint32_t>((active_.audioPreMinutes * 60 - remaining) * 1000);
 }
 
 uint32_t Alarm::snoozeSeconds(uint32_t ms) const {
@@ -153,11 +189,4 @@ uint32_t Alarm::snoozeSeconds(uint32_t ms) const {
     const auto duration = active_.snoozeMinutes * kMinuteMs;
     const auto spent = elapsed(ms);
     return spent >= duration ? 0 : (duration - spent + 999) / 1000;
-}
-
-void Alarm::reset() {
-    clear();
-    previous_ = 0;
-    failedAt_ = 0;
-    storageError_ = false;
 }

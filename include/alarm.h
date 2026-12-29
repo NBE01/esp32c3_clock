@@ -12,12 +12,13 @@ public:
     Alarm(Settings &settings, Save save) : settings_(settings), save_(save) {}
     void update(int64_t now, bool valid, uint32_t ms);
     bool stop();
-    void snooze(uint32_t ms);
+    bool snooze(uint32_t ms);
     void clear();
-    void reset();
     void settingsChanged(bool scheduleChanged, bool explicitlyDisabled);
     int64_t next(int64_t now, bool valid) const;
-    uint8_t preBrightness(int64_t now) const;
+    int brightness(int64_t now) const;  // -1 means shutdown.
+    uint8_t volume(int64_t now) const;
+    uint32_t preElapsedMs(int64_t now) const;
     uint32_t snoozeSeconds(uint32_t ms) const;
 
     AlarmState state() const { return state_; }

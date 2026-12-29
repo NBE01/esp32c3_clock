@@ -226,3 +226,20 @@ bool flatJson(const char *p) {
     skipSpace(p);
     return !*p;
 }
+
+Endpoint endpoint(const HttpRequest &r) {
+    static const struct { const char *path, *method; Endpoint id; } routes[] = {
+        {"/api/status", "GET", Endpoint::Status}, {"/api/config", "GET", Endpoint::Config},
+        {"/api/audio", "PUT", Endpoint::Audio}, {"/api/display", "PUT", Endpoint::Display},
+        {"/api/behavior", "PUT", Endpoint::Behavior},
+        {"/api/led", "PUT", Endpoint::Led}, {"/api/wifi", "PUT", Endpoint::Wifi},
+        {"/api/time", "PUT", Endpoint::Time}, {"/api/test/audio", "POST", Endpoint::TestAudio},
+        {"/api/test/led", "POST", Endpoint::TestLed}, {"/api/test/stop", "POST", Endpoint::TestStop},
+        {"/api/ntp/sync", "POST", Endpoint::Sync}, {"/api/config/reset", "POST", Endpoint::Reset},
+        {"/api/config/exit", "POST", Endpoint::Exit}
+    };
+    for (const auto &route : routes) {
+        if (!strcmp(r.target, route.path) && !strcmp(r.method, route.method)) return route.id;
+    }
+    return Endpoint::Unknown;
+}

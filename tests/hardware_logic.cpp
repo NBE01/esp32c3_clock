@@ -3,6 +3,7 @@
 #include "esp_timer.h"
 #include "display.h"
 #include "network.h"
+#include <driver/ledc.h>
 #include <algorithm>
 #include <cassert>
 #include <iterator>
@@ -12,6 +13,10 @@ WifiState wifiState = WifiState::Off;
 char apSsid[15] = {};
 char apPassword[13] = {};
 
+static_assert(kTranslatorOePin == 2 && kSetPin == 3 && kPlusPin == 4 && kMinusPin == 5 &&
+    kAudioPin == 6 && kUsbSensePin == 7 && kMatrixDataPin == 21 && kMatrixClockPin == 20 &&
+    kMatrixCsPin == 10, "The soldered board pinout must be preserved");
+
 namespace {
 int modes[22] = {}, pins[22] = {};
 unsigned matrixBegins, scanWrites, webStops, wifiStops, syncRequests;
@@ -19,13 +24,14 @@ bool matrixOff;
 int intensity;
 uint8_t columns[kMatrixModules * 8] = {};
 unsigned pwmDuty, samplePeriod;
+constexpr unsigned kBias = 1U << (kAudioPwmBits - 1);
 int64_t nowUs = 1000000;
 esp_timer_create_args_t timerConfig{};
 
 bool save(const Settings &) { return true; }
 
 void runSamples(unsigned count) {
-    assert(samplePeriod == kAudioSampleUs);
+    assert(samplePeriod);
     for (unsigned i = 0; i < count; ++i) {
         nowUs += samplePeriod;
         timerConfig.callback(nullptr);
@@ -36,18 +42,19 @@ struct ToneStats {
     unsigned high, low, cycles;
 };
 
-ToneStats measureTone(uint8_t volume) {
+ToneStats measureTone(uint16_t level) {
     nowUs = 1000000;
-    setAudio(AudioPattern::Pulse, volume, 0);
-    runSamples(160);
-    ToneStats result{0, 256, 0};
+    startAudioPower();
+    setAudio(AudioPattern::Pulse, level, 0);
+    runSamples(800);
+    ToneStats result{0, 2 * kBias, 0};
     bool positive = false;
     for (unsigned i = 0; i < 800; ++i) {
         runSamples(1);
         result.high = std::max(result.high, pwmDuty);
         result.low = std::min(result.low, pwmDuty);
-        if (!positive && pwmDuty > 128) ++result.cycles;
-        positive = pwmDuty > 128;
+        if (!positive && pwmDuty > kBias) ++result.cycles;
+        positive = pwmDuty > kBias;
     }
     stopAudio();
     return result;
@@ -61,16 +68,26 @@ void stopWeb() { ++webStops; }
 void suspendNetwork() { ++wifiStops; }
 void requestSync() { ++syncRequests; }
 
-unsigned ledcSetup(unsigned channel, unsigned frequency, unsigned bits) {
-    assert(channel == kAudioChannel && frequency == kAudioPwmHz && bits == kAudioPwmBits);
-    return frequency;
+int ledc_timer_config(const ledc_timer_config_t *timer) {
+    assert(timer->speed_mode == LEDC_LOW_SPEED_MODE && timer->timer_num == LEDC_TIMER_0);
+    assert(timer->freq_hz == 62500 && timer->duty_resolution == LEDC_TIMER_10_BIT);
+    assert(timer->clk_cfg == LEDC_USE_APB_CLK);
+    return ESP_OK;
 }
-void ledcAttachPin(int pin, unsigned channel) {
-    assert(pin == kAudioPin && channel == kAudioChannel && !pwmDuty);
+int ledc_channel_config(const ledc_channel_config_t *channel) {
+    assert(channel->gpio_num == 6 && channel->channel == LEDC_CHANNEL_0 && !pwmDuty);
+    assert(channel->speed_mode == LEDC_LOW_SPEED_MODE && channel->timer_sel == LEDC_TIMER_0);
+    return ESP_OK;
 }
-void ledcWrite(unsigned channel, unsigned duty) {
-    assert(channel == kAudioChannel && duty < 256);
+int ledc_set_duty(ledc_mode_t mode, ledc_channel_t channel, unsigned duty) {
+    assert(mode == LEDC_LOW_SPEED_MODE && channel == LEDC_CHANNEL_0);
+    assert(duty <= kBias + kMaxAudioSwing);
     pwmDuty = duty;
+    return ESP_OK;
+}
+int ledc_update_duty(ledc_mode_t mode, ledc_channel_t channel) {
+    assert(mode == LEDC_LOW_SPEED_MODE && channel == LEDC_CHANNEL_0);
+    return ESP_OK;
 }
 
 int esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out) {
@@ -120,11 +137,30 @@ void hardwareLogic() {
     assert(!pwmDuty && !samplePeriod);
 
     pins[kUsbSensePin] = HIGH;
-    const auto quiet = measureTone(25);
-    const auto loud = measureTone(100);
-    assert(loud.high - loud.low == 2 * kMaxAudioSwing);
-    assert(quiet.high - quiet.low < loud.high - loud.low);
+    const auto mute = measureTone(0);
+    const auto veryQuiet = measureTone(kAudioLevelPerPercent);
+    const auto quiet = measureTone(25 * kAudioLevelPerPercent);
+    const auto loud = measureTone(UINT16_MAX);  // Even out-of-range callers cannot raise the ceiling.
+    assert(mute.high == kBias && mute.low == kBias);
+    assert(veryQuiet.high > kBias && veryQuiet.low < kBias);
+    assert(veryQuiet.high - veryQuiet.low <= 2);
+    assert(loud.high == kBias + kMaxAudioSwing && loud.low == kBias - kMaxAudioSwing);
+    assert(quiet.high - quiet.low == kMaxAudioSwing / 2);
     assert(quiet.cycles == loud.cycles && loud.cycles >= 67 && loud.cycles <= 69);
+
+    startAudioPower();
+    setAudio(AudioPattern::Pulse, kMaxAudioLevel, 0);
+    runSamples(800);
+    setAudio(AudioPattern::DoublePulse, kMaxAudioLevel, 0);
+    runSamples(192);  // Old tone faded to the center before the new one begins.
+    assert(pwmDuty == kBias && audioOn());
+    runSamples(192);
+    assert(pwmDuty != kBias);
+    setAudio(AudioPattern::DoublePulse, 0, 48);
+    runSamples(192);
+    setAudio(AudioPattern::DoublePulse, 0, 72);
+    assert(pwmDuty == kBias && !audioOn() && samplePeriod == kAudioIdleSampleUs);
+    stopAudio();
 
     Settings settings;
     Alarm alarm(settings, save);
@@ -148,8 +184,8 @@ void hardwareLogic() {
     assert(!matrixOff && intensity == 0);
     assert(std::all_of(std::begin(columns), std::end(columns), [](uint8_t x) { return x == 255; }));
     tickAudio(alarm, due - 450, 250);
-    runSamples(160);
-    assert(pwmDuty && audioOn());
+    runSamples(800);
+    assert(pwmDuty && audioOn() && samplePeriod == kAudioSampleUs);
     pins[kUsbSensePin] = LOW;
     runSamples(1);
     assert(!pwmDuty);
@@ -166,14 +202,14 @@ void hardwareLogic() {
     updateDisplay(settings, alarm, editor, due - 150, 550, nullptr, false);
     assert(!matrixOff && intensity == 2);
     tickAudio(alarm, due - 150, 550);
-    runSamples(96);
+    runSamples(800);
     assert(audioOn());
 
     assert(alarm.stop());
     tickAudio(alarm, due - 150, 551);
-    runSamples(96);
+    runSamples(192);
     tickAudio(alarm, due - 150, 563);
-    assert(!samplePeriod && !pwmDuty);
+    assert(samplePeriod == kAudioIdleSampleUs && pwmDuty == kBias && !audioOn());
     updateDisplay(settings, alarm, editor, due - 150, 563, nullptr, false);
     assert(matrixOff);
     settings.displayEnabled = 1;
@@ -181,11 +217,33 @@ void hardwareLogic() {
     assert(!matrixOff && intensity == settings.displayBrightness);
 
     pins[kUsbSensePin] = LOW;
-    tickPower(570);
+    runSamples(1);  // A dip caught only by the idle sampler also forces requalification.
+    assert(audioPowerLost() && !pwmDuty);
     pins[kUsbSensePin] = HIGH;
+    runSamples(1);
+    assert(!pwmDuty);
+    tickPower(570);
     tickPower(571);
     tickPower(820);
     assert(!usbPowered() && pins[kTranslatorOePin] == HIGH && webStops == 1);
     tickPower(821);
     assert(usbPowered() && scanWrites == 3 && matrixBegins == 1 && wifiStops == 1 && syncRequests == 2);
+
+    // A natural pre-alarm to ringing transition keeps the same audio phase at the deadline.
+    constexpr auto nextDue = due + 86400;
+    settings.alarm.enabled = 1;
+    settings.alarm.onceAt = nextDue;
+    alarm.update(nextDue - 1, true, 1000);
+    nowUs = 2000000;
+    tickAudio(alarm, nextDue - 1, 1000);
+    runSamples(8000);
+    alarm.update(nextDue, true, 2000);
+    tickAudio(alarm, nextDue, 2000);
+    unsigned peak = 0;
+    for (unsigned i = 0; i < 128; ++i) {
+        runSamples(1);
+        peak = std::max(peak, pwmDuty);
+    }
+    assert(alarm.state() == AlarmState::Ringing && peak == kBias + kMaxAudioSwing);
+    stopAudio();
 }

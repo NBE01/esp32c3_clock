@@ -21,13 +21,18 @@ void testLed(const AlarmSettings &s, uint32_t ms) {
 void stopTests() { audioTesting = ledTesting = false; }
 
 void tickAudio(const Alarm &alarm, int64_t now, uint32_t ms) {
-    if (alarm.state() != AlarmState::Idle) stopTests();
+    const auto state = alarm.state();
+    if (state != AlarmState::Idle) stopTests();
     if (audioTesting && ms - audioStarted >= kAudioTestMs) audioTesting = false;
     if (audioTesting) {
-        setAudio(audioTestSettings.audio, audioTestSettings.volume, ms - audioStarted);
+        setAudio(audioTestSettings.audio, audioTestSettings.volume * kAudioLevelPerPercent, ms - audioStarted);
     } else {
-        const auto elapsed = alarm.state() == AlarmState::PreAlarm ? alarm.preElapsedMs(now) : alarm.elapsed(ms);
-        setAudio(alarm.active().audio, alarm.volume(now), elapsed);
+        auto elapsed = state == AlarmState::PreAlarm ? alarm.preElapsedMs(now) : alarm.elapsed(ms);
+        // Keep the same audio timeline when the pre-alarm becomes the main alarm.
+        if (state == AlarmState::Ringing && alarm.active().audioPreEnabled) {
+            elapsed += alarm.active().audioPreMinutes * kMinuteMs;
+        }
+        setAudio(alarm.active().audio, alarm.volumeLevel(now), elapsed);
     }
 }
 

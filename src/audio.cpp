@@ -1,5 +1,6 @@
 #include "controls.h"
 #include <Arduino.h>
+#include <driver/ledc.h>
 #include <esp_timer.h>
 #include <algorithm>
 
@@ -9,14 +10,22 @@ constexpr int kSine[] = {0, 25, 49, 71, 90, 106, 117, 125,
     0, -25, -49, -71, -90, -106, -117, -125,
     -127, -125, -117, -106, -90, -71, -49, -25};
 constexpr int kBias = 1 << (kAudioPwmBits - 1);
-constexpr int kEnvelopeSamples = 96;  // 12 ms to raise or lower the bias.
+constexpr int kBiasRampSamples = 512;  // 64 ms, once per stable USB connection.
+constexpr int kDutyScale = 256;      // Fractional duty retained through the waveform multiply.
+constexpr int kGainStep = 64;        // At most 24 ms for a full-scale gain change.
+constexpr auto kChannel = static_cast<ledc_channel_t>(kAudioChannel);
+constexpr auto kSpeedMode = LEDC_LOW_SPEED_MODE;
 portMUX_TYPE audioLock = portMUX_INITIALIZER_UNLOCKED;
 esp_timer_handle_t sampler;
-bool running;
-int envelope, duty;
-uint8_t targetVolume;
-AudioPattern currentPattern;
-int64_t patternEpoch;
+unsigned samplePeriod;  // Owned by the main loop.
+bool powered, powerLost;
+int biasProgress, gain, duty, quantizationError;
+struct Tone {
+    AudioPattern pattern;
+    int64_t epoch;
+};
+Tone requestedTone{}, playingTone{};
+int requestedGain;
 
 struct Burst {
     unsigned hz;
@@ -39,79 +48,136 @@ Burst burst(AudioPattern pattern, uint32_t elapsed) {
     return {};
 }
 
-void sample(void *) {
-    const auto now = esp_timer_get_time();
-    portENTER_CRITICAL(&audioLock);
+void writeDuty(int output) {
+    if (output == duty) return;
+    ledc_set_duty(kSpeedMode, kChannel, output);
+    ledc_update_duty(kSpeedMode, kChannel);
+    duty = output;
+}
+
+int waveformDuty() {
+    if (!powered || powerLost) return 0;
     if (digitalRead(kUsbSensePin) == LOW) {
-        // The sampler can observe a falling supply while the main loop is servicing Wi-Fi.
-        targetVolume = 0;
-        envelope = 0;
+        // Keep the output low until the main loop qualifies USB again, even after a short dip.
+        powerLost = true;
+        return 0;
     }
-    envelope = targetVolume ? std::min(envelope + 1, kEnvelopeSamples) : std::max(envelope - 1, 0);
-    int output = kBias * envelope / kEnvelopeSamples;
-    if (targetVolume) {
-        const auto shape = burst(currentPattern, static_cast<uint32_t>((now - patternEpoch) / 1000));
+    if (biasProgress < kBiasRampSamples) return kBias * ++biasProgress / kBiasRampSamples;
+    if (!gain && !requestedGain) return kBias;
+
+    // Fade the old waveform to zero before a pattern or phase change.
+    if (!gain) playingTone = requestedTone;
+    const bool same = playingTone.pattern == requestedTone.pattern && playingTone.epoch == requestedTone.epoch;
+    const int target = same ? requestedGain : 0;
+    gain += std::max(-kGainStep, std::min(kGainStep, target - gain));
+    if (gain) {
+        const auto now = esp_timer_get_time();
+        const auto shape = burst(playingTone.pattern, static_cast<uint32_t>((now - playingTone.epoch) / 1000));
         if (shape.age < shape.length) {
             const auto phase = static_cast<uint32_t>(now % 1000000);
-            const int wave = kSine[(phase * shape.hz * uint64_t(32) / 1000000) % 32];
+            const auto cycle = (phase * shape.hz) % 1000000;
+            const int wave = kSine[cycle * 32 / 1000000];
             const auto edge = std::min({shape.age, shape.length - shape.age, 10U});
-            const int swing = (kMaxAudioSwing * targetVolume + 50) / 100;
-            output += wave * swing * static_cast<int>(edge) * envelope / (127 * 10 * kEnvelopeSamples);
+            const int fractional = wave * gain * static_cast<int>(edge) / (127 * 10);
+            // Carry the rounding residual to the next sample. Even a sub-count gain can produce a tone.
+            const int sample = fractional + quantizationError;
+            const int rounded = (sample + (sample < 0 ? -kDutyScale / 2 : kDutyScale / 2)) / kDutyScale;
+            const int swing = static_cast<int>(kMaxAudioSwing);
+            const int offset = std::max(-swing, std::min(swing, rounded));
+            quantizationError = sample - offset * kDutyScale;
+            return kBias + offset;
         }
     }
-    if (output != duty) {
-        ledcWrite(kAudioChannel, output);
-        duty = output;
-    }
+    quantizationError = 0;
+    return kBias;
+}
+
+void sample(void *) {
+    portENTER_CRITICAL(&audioLock);
+    writeDuty(waveformDuty());
     portEXIT_CRITICAL(&audioLock);
+}
+
+void setSamplePeriod(unsigned period) {
+    if (period == samplePeriod) return;
+    if (samplePeriod) esp_timer_stop(sampler);
+    samplePeriod = 0;
+    if (period && esp_timer_start_periodic(sampler, period) == ESP_OK) samplePeriod = period;
 }
 }
 
 void beginAudio() {
     digitalWrite(kAudioPin, LOW);
     pinMode(kAudioPin, OUTPUT);
-    if (!ledcSetup(kAudioChannel, kAudioPwmHz, kAudioPwmBits)) return;
+    // Arduino-ESP32 2.x selects the 40 MHz crystal on C3. 10 bits at 62.5 kHz
+    // requires at least 64 MHz, so configure the 80 MHz APB clock explicitly.
+    ledc_timer_config_t timer{};
+    timer.speed_mode = kSpeedMode;
+    timer.duty_resolution = static_cast<ledc_timer_bit_t>(kAudioPwmBits);
+    timer.timer_num = LEDC_TIMER_0;
+    timer.freq_hz = kAudioPwmHz;
+    timer.clk_cfg = LEDC_USE_APB_CLK;
+    if (ledc_timer_config(&timer) != ESP_OK) return;
+    ledc_channel_config_t channel{};
+    channel.gpio_num = kAudioPin;
+    channel.speed_mode = kSpeedMode;
+    channel.channel = kChannel;
+    channel.timer_sel = LEDC_TIMER_0;
+    if (ledc_channel_config(&channel) != ESP_OK) return;
     esp_timer_create_args_t args{};
     args.callback = sample;
     args.name = "clock-audio";
     args.skip_unhandled_events = true;
-    if (esp_timer_create(&args, &sampler) != ESP_OK) return;
-    ledcWrite(kAudioChannel, 0);
-    ledcAttachPin(kAudioPin, kAudioChannel);
+    esp_timer_create(&args, &sampler);
 }
 
-void setAudio(AudioPattern pattern, uint8_t volume, uint32_t elapsed) {
-    if (!sampler || (!running && !volume)) return;
-    const auto now = esp_timer_get_time();
+void startAudioPower() {
+    if (!sampler) return;
     portENTER_CRITICAL(&audioLock);
-    const auto epoch = now - int64_t(elapsed) * 1000;
-    if (!targetVolume || currentPattern != pattern ||
-        epoch > patternEpoch + 1200000 || epoch < patternEpoch - 1200000) patternEpoch = epoch;
-    targetVolume = std::min<uint8_t>(volume, 100);
-    currentPattern = pattern;
-    const bool silent = !envelope && !volume;
+    powered = true;
     portEXIT_CRITICAL(&audioLock);
-    if (!running) {
-        running = esp_timer_start_periodic(sampler, kAudioSampleUs) == ESP_OK;
-    } else if (silent) {
-        stopAudio();
+    setSamplePeriod(kAudioSampleUs);
+}
+
+bool audioPowerLost() {
+    portENTER_CRITICAL(&audioLock);
+    const bool lost = powerLost;
+    portEXIT_CRITICAL(&audioLock);
+    return lost;
+}
+
+void setAudio(AudioPattern pattern, uint16_t level, uint32_t elapsed) {
+    if (!sampler) return;
+    const auto epoch = level ? esp_timer_get_time() - int64_t(elapsed) * 1000 : 0;
+    const auto nextGain = (kMaxAudioSwing * kDutyScale * std::min(level, kMaxAudioLevel) +
+        kMaxAudioLevel / 2) / kMaxAudioLevel;
+    portENTER_CRITICAL(&audioLock);
+    const bool enabled = powered && !powerLost;
+    if (enabled) {
+        if (nextGain && (!requestedGain || requestedTone.pattern != pattern ||
+            epoch > requestedTone.epoch + 1200000 || epoch < requestedTone.epoch - 1200000)) {
+            requestedTone = {pattern, epoch};
+        }
+        requestedGain = static_cast<int>(nextGain);
     }
+    const bool fast = biasProgress < kBiasRampSamples || gain || requestedGain;
+    portEXIT_CRITICAL(&audioLock);
+    if (enabled) setSamplePeriod(fast ? kAudioSampleUs : kAudioIdleSampleUs);
 }
 
 void stopAudio() {
-    if (running) esp_timer_stop(sampler);
-    running = false;
     portENTER_CRITICAL(&audioLock);
-    targetVolume = 0;
-    envelope = 0;
-    if (duty) ledcWrite(kAudioChannel, 0);
-    duty = 0;
+    powered = powerLost = false;
+    requestedGain = gain = 0;
+    biasProgress = quantizationError = 0;
+    writeDuty(0);
     portEXIT_CRITICAL(&audioLock);
+    setSamplePeriod(0);
 }
 
 bool audioOn() {
     portENTER_CRITICAL(&audioLock);
-    const bool on = targetVolume > 0 && running;
+    const bool on = powered && !powerLost && (requestedGain || gain);
     portEXIT_CRITICAL(&audioLock);
     return on;
 }

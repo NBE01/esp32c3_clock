@@ -164,17 +164,21 @@ int Alarm::brightness(int64_t now) const {
     if (state_ != AlarmState::PreAlarm ||
         !inLead(true, active_.preEnabled, active_.preMinutes, remaining)) return -1;
     const auto duration = active_.preMinutes * 60;
-    return static_cast<int>(active_.brightness * (duration - remaining) / duration);
+    const auto darkSeconds = duration / 10;
+    const auto elapsed = duration - remaining;
+    if (elapsed < darkSeconds) return -1;
+    return static_cast<int>(active_.brightness * (elapsed - darkSeconds) / (duration - darkSeconds));
 }
 
-uint8_t Alarm::volume(int64_t now) const {
+uint16_t Alarm::volumeLevel(int64_t now) const {
     if (!active_.audioEnabled) return 0;
-    if (state_ == AlarmState::Ringing) return active_.volume;
+    const auto level = active_.volume * kAudioLevelPerPercent;
+    if (state_ == AlarmState::Ringing) return static_cast<uint16_t>(level);
     const auto remaining = preAt_ - now;
     if (state_ != AlarmState::PreAlarm ||
         !inLead(true, active_.audioPreEnabled, active_.audioPreMinutes, remaining)) return 0;
     const auto duration = active_.audioPreMinutes * 60;
-    return static_cast<uint8_t>(active_.volume * (duration - remaining) / duration);
+    return static_cast<uint16_t>(level * (duration - remaining) / duration);
 }
 
 uint32_t Alarm::preElapsedMs(int64_t now) const {

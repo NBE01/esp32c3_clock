@@ -10,9 +10,6 @@ enum { LOW, HIGH, INPUT, OUTPUT, INPUT_PULLUP };
 void pinMode(int pin, int mode);
 int digitalRead(int pin);
 void digitalWrite(int pin, int state);
-unsigned ledcSetup(unsigned channel, unsigned frequency, unsigned bits);
-void ledcAttachPin(int pin, unsigned channel);
-void ledcWrite(unsigned channel, unsigned duty);
 
 using portMUX_TYPE = int;
 #define portMUX_INITIALIZER_UNLOCKED 0

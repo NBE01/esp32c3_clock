@@ -54,7 +54,9 @@ void tickPower(uint32_t ms);
 bool usbPowered();
 
 void beginAudio();
-void setAudio(AudioPattern pattern, uint8_t volume, uint32_t elapsed);
+void startAudioPower();
+bool audioPowerLost();
+void setAudio(AudioPattern pattern, uint16_t level, uint32_t elapsed);
 void stopAudio();
 bool audioOn();
 

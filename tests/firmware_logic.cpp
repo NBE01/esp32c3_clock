@@ -32,6 +32,7 @@ Settings defaults() {
 Settings single(int64_t at = kAt, uint8_t hour = 7) {
     auto s = defaults();
     s.alarm.preEnabled = 0;
+    s.alarm.audioPreEnabled = 0;
     s.alarm.enabled = 1;
     s.alarm.hour = hour;
     s.alarm.onceAt = at;
@@ -41,6 +42,7 @@ Settings single(int64_t at = kAt, uint8_t hour = 7) {
 Settings weekly(uint8_t days = 1 << 4) {
     auto s = defaults();
     s.alarm.preEnabled = 0;
+    s.alarm.audioPreEnabled = 0;
     s.alarm.enabled = 1;
     s.alarm.weekly = 1;
     s.alarm.days = days;
@@ -126,11 +128,12 @@ void preAlarmAcrossMidnight() {
     alarm.update(kMidnight - 601, true, 1);
     assert(alarm.state() == AlarmState::Idle);
     alarm.update(kMidnight - 600, true, 2);
-    assert(alarm.state() == AlarmState::PreAlarm && alarm.brightness(kMidnight - 600) == 0 && alarm.volume(kMidnight - 600) == 0);
+    assert(alarm.state() == AlarmState::PreAlarm && alarm.brightness(kMidnight - 600) == -1 &&
+        alarm.volumeLevel(kMidnight - 600) == 0);
     alarm.update(kMidnight - 300, true, 3);
-    assert(alarm.brightness(kMidnight - 300) == 1 && alarm.volume(kMidnight - 300) == 0);
+    assert(alarm.brightness(kMidnight - 300) == 1 && alarm.volumeLevel(kMidnight - 300) == 0);
     alarm.update(kMidnight - 150, true, 3);
-    assert(alarm.brightness(kMidnight - 150) == 2 && alarm.volume(kMidnight - 150) == 40);
+    assert(alarm.brightness(kMidnight - 150) == 2 && alarm.volumeLevel(kMidnight - 150) == 4000);
     assert(alarm.stop());
     alarm.update(kMidnight, true, 4);
     assert(alarm.state() == AlarmState::Idle && settings.alarm.enabled && writes == 1);
@@ -143,7 +146,8 @@ void preAlarmAcrossMidnight() {
     assert(another.state() == AlarmState::PreAlarm);
     another.update(kMidnight, true, 3);
     assert(another.state() == AlarmState::Ringing && !one.alarm.enabled);
-    assert(another.brightness(kMidnight) == one.alarm.brightness && another.volume(kMidnight) == one.alarm.volume);
+    assert(another.brightness(kMidnight) == one.alarm.brightness &&
+        another.volumeLevel(kMidnight) == one.alarm.volume * kAudioLevelPerPercent);
 
     auto noLed = single(kMidnight, 0);
     noLed.alarm.ledEnabled = 0;
@@ -160,9 +164,44 @@ void preAlarmAcrossMidnight() {
     noLed.alarm.volume = 100;
     silentPre.update(kMidnight - 120, true, 7);
     assert(silentPre.state() == AlarmState::PreAlarm && silentPre.brightness(kMidnight - 120) == -1);
-    assert(silentPre.volume(kMidnight - 120) == 60 && silentPre.preElapsedMs(kMidnight - 120) == 180000);
+    assert(silentPre.volumeLevel(kMidnight - 120) == 6000 && silentPre.preElapsedMs(kMidnight - 120) == 180000);
     assert(silentPre.snooze(8));
     assert(silentPre.state() == AlarmState::Snooze && !noLed.alarm.enabled);
+}
+
+void defaultAndMaximumRamps() {
+    for (uint8_t intensity : {uint8_t(0), uint8_t(1), uint8_t(kMaxIntensity)}) {
+        auto s = defaults();
+        assert(s.alarm.preEnabled && s.alarm.preMinutes == 10);
+        assert(s.alarm.audioPreEnabled && s.alarm.audioPreMinutes == 5 && s.alarm.volume == 25);
+        s.alarm.enabled = 1;
+        s.alarm.onceAt = kAt;
+        s.alarm.brightness = intensity;
+        Alarm alarm(s, save);
+        int previousLight = -1;
+        uint16_t previousAudio = 0;
+        uint32_t ms = UINT32_MAX - 500;
+        for (int remaining = 600; remaining >= 0; --remaining, ms += 1000) {
+            const auto now = kAt - remaining;
+            alarm.update(now, true, ms);
+            const auto light = alarm.brightness(now);
+            const auto audio = alarm.volumeLevel(now);
+            if (remaining > 540) assert(light == -1);
+            if (remaining == 540) assert(light == 0);
+            if (remaining >= 300) assert(!audio);
+            if (remaining == 299) assert(audio == 8);  // First step is below 1%.
+            if (remaining && intensity) assert(light < intensity);
+            assert(light >= previousLight && light <= intensity);
+            assert(audio >= previousAudio && audio <= 2500);
+            previousLight = light;
+            previousAudio = audio;
+        }
+        assert(previousLight == intensity && previousAudio == 2500);
+        assert(alarm.state() == AlarmState::Ringing && !s.alarm.enabled);
+        alarm.stop();
+        alarm.update(kAt + 1, true, ms);
+        assert(alarm.state() == AlarmState::Idle);
+    }
 }
 
 void singleSnoozeAndRollover() {
@@ -341,15 +380,22 @@ void settingsMigration() {
     assert(s.version == kSettingsVersion && s.alarm.onceAt == kAt && s.handledThrough == handled);
     assert(s.alarm.enabled && !s.alarm.weekly && s.alarm.snoozeMinutes == 10 && s.alarm.ringMinutes == 3);
     assert(s.alarm.preEnabled && s.alarm.preMinutes == 15 && s.alarm.brightness == 1);
-    assert(s.alarm.audio == AudioPattern::Pulse && s.alarm.volume == 25 && !s.displayEnabled);
+    assert(s.alarm.audio == AudioPattern::Pulse && s.alarm.volume == 25 && s.alarm.audioPreEnabled &&
+        s.alarm.audioPreMinutes == 5 && !s.displayEnabled);
     assert(strcmp(s.ssid, "test-network") == 0 && strcmp(s.password, "test-password") == 0);
     assert(strcmp(s.ntp, "pool.ntp.org") == 0);
     const auto reset = resetWebSettings(s, defaults());
     assert(reset.alarm.enabled && reset.alarm.onceAt == kAt && reset.handledThrough == handled);
     assert(!reset.ssid[0] && reset.alarm.snoozeMinutes == 5);
+    s.alarm.audioPreEnabled = 0;    // A v2 record saved with the previous default or selected off.
+    s.alarm.audioPreMinutes = 15;
+    s.alarm.volume = 37;
+    s.alarm.preEnabled = 0;
     StoredSettings stored{};
     encodeSettings(s, stored);
     assert(decodeSettings(&stored, sizeof stored, s));
+    assert(!s.alarm.audioPreEnabled && s.alarm.audioPreMinutes == 15 && s.alarm.volume == 37 &&
+        !s.alarm.preEnabled && s.alarm.preMinutes == 15);
     stored.settings.alarm.minute ^= 1;
     assert(!decodeSettings(&stored, sizeof stored, s) && s.alarm.minute == 0);
     auto higherCeiling = s;
@@ -460,6 +506,7 @@ int main() {
         {"duplicates, rewind and restart", duplicateAcrossUpdatesAndRestart},
         {"time corrections and one-shot expiry", correctionsAndExpiry},
         {"pre-alarm, midnight and cancellation", preAlarmAcrossMidnight},
+        {"default lead times and monotonic ramps through rollover", defaultAndMaximumRamps},
         {"single snooze, five retries and rollover", singleSnoozeAndRollover},
         {"ring timeout and settings snapshot", durationAndSnapshot},
         {"storage failure", storageFailure},

@@ -32,7 +32,7 @@ struct AlarmSettings : AlarmRegistration {
     uint8_t audioEnabled = 1;
     uint8_t volume = 25;     // Percent of the firmware amplitude ceiling.
     AudioPattern audio = AudioPattern::Pulse;
-    uint8_t audioPreEnabled = 0;
+    uint8_t audioPreEnabled = 1;
     uint8_t audioPreMinutes = 5;
 };
 

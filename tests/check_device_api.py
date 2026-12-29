@@ -94,7 +94,9 @@ def main():
         assert defaults["alarm"] == config["alarm"]
         assert not defaults["wifi"]["ssid"] and not defaults["wifi"]["hasPassword"]
         assert defaults["led"]["brightness"] == 1 and defaults["led"]["preEnabled"]
+        assert defaults["led"]["preMinutes"] == 10
         assert not defaults["display"]["enabled"] and defaults["audio"]["volume"] == 25
+        assert defaults["audio"]["preEnabled"] and defaults["audio"]["preMinutes"] == 5
         print("PASS reset to defaults")
     if args.exit:
         expect(200, "/api/config/exit", "POST", {}, token)

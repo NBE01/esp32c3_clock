@@ -16,11 +16,12 @@ constexpr int kMatrixTextOffset = 0;
 
 // Provisional ceilings pending current and waveform measurements.
 constexpr unsigned kMaxIntensity = 3;
-constexpr unsigned kMaxAudioSwing = 12;  // Peak PWM counts out of 256
 constexpr unsigned kAudioPwmHz = 62500;
 constexpr unsigned kAudioChannel = 0;
-constexpr unsigned kAudioPwmBits = 8;
+constexpr unsigned kAudioPwmBits = 10;
+constexpr unsigned kMaxAudioSwing = 48;  // Peak PWM counts out of 1024
 constexpr unsigned kAudioSampleUs = 125;
+constexpr unsigned kAudioIdleSampleUs = 1000;
 constexpr unsigned kUsbStableMs = 250;
 constexpr unsigned kUsbLossMs = 30;
 constexpr unsigned kButtonDebounceMs = 30;
@@ -40,4 +41,5 @@ constexpr bool uniqueGpio(unsigned index = 0, unsigned used = 0) {
          uniqueGpio(index + 1, used | (1U << kUsedGpio[index])));
 }
 static_assert(uniqueGpio(), "GPIO assignments must be unique");
-static_assert(kMaxIntensity <= 15 && kMaxAudioSwing < 128, "Invalid output ceiling");
+static_assert(kMaxIntensity <= 15, "Invalid intensity ceiling");
+static_assert(kMaxAudioSwing * 256 <= 12 * (1U << kAudioPwmBits), "Audio ceiling exceeds the original swing");

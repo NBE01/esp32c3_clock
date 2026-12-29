@@ -3,6 +3,8 @@
 #include "settings.h"
 
 enum class AlarmState { Idle, PreAlarm, Ringing, Snooze };
+constexpr uint16_t kAudioLevelPerPercent = 100;
+constexpr uint16_t kMaxAudioLevel = 100 * kAudioLevelPerPercent;
 
 int64_t nextDaily(int64_t now, uint8_t hour, uint8_t minute);
 
@@ -17,7 +19,7 @@ public:
     void settingsChanged(bool scheduleChanged, bool explicitlyDisabled);
     int64_t next(int64_t now, bool valid) const;
     int brightness(int64_t now) const;  // -1 means shutdown.
-    uint8_t volume(int64_t now) const;
+    uint16_t volumeLevel(int64_t now) const;  // Hundredths of one percent.
     uint32_t preElapsedMs(int64_t now) const;
     uint32_t snoozeSeconds(uint32_t ms) const;
 

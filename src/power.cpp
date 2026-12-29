@@ -15,9 +15,10 @@ void beginPower() { pinMode(kUsbSensePin, INPUT); }
 bool usbPowered() { return usb.present(); }
 
 void tickPower(uint32_t ms) {
-    const bool high = digitalRead(kUsbSensePin) == HIGH;
+    const bool high = digitalRead(kUsbSensePin) == HIGH && !audioPowerLost();
     if (usb.update(high, ms)) {
         if (usbPowered()) {
+            startAudioPower();
             enableDisplay();
             if (networkSuspended) requestSync();
             networkSuspended = false;

@@ -1,145 +1,196 @@
 #include "display.h"
 #include "clock.h"
-#include "config.h"
 #include "network.h"
 #include <Arduino.h>
-#include <U8g2lib.h>
-#include <Wire.h>
+#include <MD_MAX72xx.h>
+#include <algorithm>
 
 namespace {
-#if OLED_MODEL == 0
-U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE, kSclPin, kSdaPin);
-#elif OLED_MODEL == 1
-U8G2_SH1106_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE, kSclPin, kSdaPin);
-#elif OLED_MODEL == 2
-U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE, kSclPin, kSdaPin);
-#else
-#error Unsupported OLED_MODEL
-#endif
+constexpr int kWidth = kMatrixModules * 8;
+constexpr int kHeight = 8;
+constexpr uint16_t kDigits[] = {0x7b6f, 0x2492, 0x73e7, 0x73cf, 0x5bc9,
+    0x79cf, 0x79ef, 0x7249, 0x7bef, 0x7bcf};
+MD_MAX72XX matrix(MD_MAX72XX::FC16_HW, kMatrixDataPin, kMatrixClockPin, kMatrixCsPin, kMatrixModules);
+bool allocated, attempted, enabled;
+uint8_t previous[kWidth];
+int previousLevel = -1;
+uint32_t portalStarted;
+char portal[64];
 
+void setOutput(int pin, int level) {
+    digitalWrite(pin, level);
+    pinMode(pin, OUTPUT);
+}
+void spiHiZ() {
+    for (int pin : {kMatrixDataPin, kMatrixClockPin, kMatrixCsPin}) pinMode(pin, INPUT);
+}
 
-bool displayReady = false;
+void sendFrame(const uint8_t (&frame)[kWidth], int level) {
+    if (level < 0) {
+        if (previousLevel >= 0) matrix.control(MD_MAX72XX::SHUTDOWN, MD_MAX72XX::ON);
+        previousLevel = -1;
+        return;
+    }
+    level = std::min(level, static_cast<int>(kMaxIntensity));
+    if (memcmp(previous, frame, sizeof frame) != 0) {
+        for (int x = 0; x < kWidth; ++x) {
+            int col = kMatrixReverseColumns != kMatrixRotate180 ? kWidth - 1 - x : x;
+            auto bits = frame[x];
+            if (kMatrixRotate180) {
+                uint8_t reversed = 0;
+                for (int row = 0; row < kHeight; ++row)
+                    if (bits & (1U << row)) reversed |= 1U << (kHeight - 1 - row);
+                bits = reversed;
+            }
+            matrix.setColumn(col, bits);
+        }
+        matrix.update();
+        memcpy(previous, frame, sizeof frame);
+    }
+    if (previousLevel != level) matrix.control(MD_MAX72XX::INTENSITY, level);
+    if (previousLevel < 0) matrix.control(MD_MAX72XX::SHUTDOWN, MD_MAX72XX::OFF);
+    previousLevel = level;
+}
+
+void column(uint8_t *frame, int x, uint8_t data) {
+    x += kMatrixTextOffset;
+    if (x >= 0 && x < kWidth) frame[x] |= data;
+}
+
+void text(uint8_t *frame, const char *label, int start, uint32_t scroll = 0) {
+    int x = start;
+    for (const char *p = label; *p; ++p) {
+        uint8_t glyph[8];
+        x += matrix.getChar(*p, sizeof glyph, glyph) + 1;
+    }
+    if (scroll) start -= scroll % (x - start + kWidth);
+    for (const char *p = label; *p && start < kWidth - kMatrixTextOffset; ++p) {
+        uint8_t glyph[8];
+        const auto width = matrix.getChar(*p, sizeof glyph, glyph);
+        for (unsigned i = 0; i < width; ++i) column(frame, start++, glyph[i]);
+        ++start;
+    }
+}
+
+void digit(uint8_t *frame, unsigned number, int x) {
+    const auto bitmap = kDigits[number];
+    for (int col = 0; col < 3; ++col) {
+        uint8_t bits = 0;
+        for (int row = 0; row < 5; ++row)
+            if (bitmap & (1U << (14 - row * 3 - col))) bits |= 1U << (row + 1);
+        column(frame, x + col, bits);
+    }
+}
+
+void showTime(uint8_t *frame, unsigned h, unsigned m, int x, bool hours = true, bool minutes = true) {
+    if (hours) {
+        digit(frame, h / 10, x);
+        digit(frame, h % 10, x + 4);
+    }
+    column(frame, x + 8, 0x14);
+    if (minutes) {
+        digit(frame, m / 10, x + 10);
+        digit(frame, m % 10, x + 14);
+    }
+}
+
+void showEditor(uint8_t *frame, const AlarmEditor &editor, uint32_t ms) {
+    const auto &a = editor.draft();
+    const auto field = editor.field();
+    const bool visible = (ms / 400) % 2 == 0;
+    showTime(frame, a.hour, a.minute, 0, visible || field != 0, visible || field != 1);
+    for (int x = 0; x < 17; ++x) column(frame, x, 0x80);
+    if (field < 2) text(frame, "E", 21);
+    else if (visible && field == 2) text(frame, a.weekly ? "W" : "1", 21);
+    else if (visible) {
+        const unsigned day = field - 3;
+        digit(frame, day + 1, 21);
+        text(frame, a.days & (1U << day) ? "+" : "-", 26);
+    }
+}
 }
 
 void beginDisplay() {
-    Wire.begin(kSdaPin, kSclPin);
-    Wire.setClock(kI2cHz);
-    uint8_t selected = 0;
-    for (uint8_t address = 1; address < 127; ++address) {
-        Wire.beginTransmission(address);
-        if (Wire.endTransmission() == 0) {
-            Serial.printf("I2C device: 0x%02X\n", address);
-            if (kOledAddress ? address == kOledAddress :
-                (!selected && (address == 0x3C || address == 0x3D))) selected = address;
-        }
-    }
-    Serial.println("I2C scan complete.");
-    if (selected) {
-        oled.setI2CAddress(selected << 1);
-        oled.setBusClock(kI2cHz);
-        Serial.printf("OLED init start (model=%d, address=0x%02X).\n", OLED_MODEL, selected);
-        // U8g2 configures the GPIOs before starting Wire. Release the scanner's
-        // bus so Wire.begin() restores the hardware I2C pin configuration.
-        Wire.end();
-        Serial.println("Scanner I2C bus released.");
-        // Same steps as oled.begin(), with logs to locate initialization stalls.
-        oled.initDisplay();
-        Serial.println("OLED init commands complete.");
-        oled.clearDisplay();
-        Serial.println("OLED clear complete.");
-        oled.setPowerSave(0);
-        Serial.println("OLED init complete.");
-        displayReady = true;
-    } else {
-        Serial.println("OLED not found. Check power, GND, SDA=D4, SCL=D5; then reset.");
-    }
-
+    setOutput(kTranslatorOePin, HIGH);
+    spiHiZ();
 }
 
-void updateDisplay(const Settings &s, const Alarm &alarm, int64_t now,
-                   uint32_t ms, bool showPortal, bool showNext) {
-    static uint32_t sampled = 0;
-    if (ms - sampled < 40) return;
-    sampled = ms;
-    static int64_t previous = 0;
-    const auto epoch = static_cast<time_t>(now);
-    tm local = {};
-    localtime_r(&epoch, &local);
-    char date[16], clock[16];
-    strftime(date, sizeof date, "%Y-%m-%d", &local);
-    strftime(clock, sizeof clock, "%H:%M:%S", &local);
-    if (now != previous) {
-        previous = now;
-        Serial.printf("%s %s JST%s\n", date, clock, clockValid ? "" : " (time unconfirmed)");
+void enableDisplay() {
+    if (!attempted) {
+        attempted = true;
+        // Allocate the library buffers once, while the translator is still disabled.
+        allocated = matrix.begin();
     }
-    if (!displayReady) return;
+    if (!allocated) { spiHiZ(); return; }
+    setOutput(kMatrixDataPin, LOW);
+    setOutput(kMatrixClockPin, LOW);
+    setOutput(kMatrixCsPin, HIGH);
+    if (digitalRead(kUsbSensePin) == LOW) { spiHiZ(); return; }
+    digitalWrite(kTranslatorOePin, LOW);
+    matrix.control(MD_MAX72XX::SHUTDOWN, MD_MAX72XX::ON);
+    matrix.control(MD_MAX72XX::TEST, MD_MAX72XX::OFF);
+    matrix.control(MD_MAX72XX::DECODE, MD_MAX72XX::OFF);
+    matrix.control(MD_MAX72XX::SCANLIMIT, 7);
+    matrix.control(MD_MAX72XX::INTENSITY, 0);
+    matrix.clear();
+    matrix.update();
+    matrix.update(MD_MAX72XX::OFF);
+    memset(previous, 0, sizeof previous);
+    previousLevel = -1;
+    enabled = true;
+}
 
-    char lines[4][24] = {};
-    const bool large = oled.getDisplayHeight() >= 64;
-    bool bigClock = false;
-    const auto state = alarm.state();
-    if (state == AlarmState::Ringing) {
-        snprintf(lines[0], sizeof lines[0], "ALARM  %s", clock);
-        strcpy(lines[1], "Long: Stop");
-        const auto &a = alarm.active();
-        strcpy(lines[2], a.snoozeEnabled && a.snoozeMinutes && alarm.snoozeCount() < kMaxSnoozes ?
-            "Short: Snooze" : "Short: Stop");
-    } else if (state == AlarmState::Snooze) {
+void disableDisplay() {
+    digitalWrite(kTranslatorOePin, HIGH);
+    spiHiZ();
+    enabled = false;
+}
+
+void startPortalScroll(uint32_t ms) {
+    portalStarted = ms;
+    snprintf(portal, sizeof portal, "SSID %s  PASS %s", apSsid, apPassword);
+}
+
+void updateDisplay(const Settings &settings, const Alarm &alarm, const AlarmEditor &editor,
+    int64_t now, uint32_t ms, const char *notice, bool showNext) {
+    if (!enabled) return;
+    uint8_t frame[kWidth] = {};
+    const int light = lightLevel(alarm, now, ms);
+    if (light >= 0) {
+        memset(frame, 0xff, sizeof frame);
+        sendFrame(frame, light);
+        return;
+    }
+    if (alarm.state() == AlarmState::Ringing || alarm.state() == AlarmState::PreAlarm) {
+        sendFrame(frame, -1);
+        return;
+    }
+    if (notice) {
+        text(frame, notice, 0);
+    } else if (editor.open()) {
+        showEditor(frame, editor, ms);
+    } else if (showNext && alarm.state() == AlarmState::Snooze) {
         const auto seconds = alarm.snoozeSeconds(ms);
-        snprintf(lines[0], sizeof lines[0], "SNOOZE %u/5", unsigned(alarm.snoozeCount()));
-        snprintf(lines[1], sizeof lines[1], "Remaining %02u:%02u", unsigned(seconds / 60), unsigned(seconds % 60));
-        strcpy(lines[2], "Long: Stop");
-    } else if (showPortal && state == AlarmState::Idle && wifiState == WifiState::Config) {
-        snprintf(lines[0], sizeof lines[0], "AP %s", apSsid);
-        strcpy(lines[1], kPortalHost);
-        snprintf(lines[2], sizeof lines[2], "Key: %s", apPassword);
-        if (large) strcpy(lines[3], "Short: Clock");
-    } else {
-        const auto at = static_cast<time_t>(alarm.next(now, clockValid));
-        char next[16] = {};
+        showTime(frame, seconds / 60, seconds % 60, 7);
+    } else if (showNext) {
+        const time_t at = alarm.next(now, clockValid);
         if (at) {
-            tm nextLocal = {};
-            localtime_r(&at, &nextLocal);
-            strftime(next, sizeof next, "%m/%d %H:%M", &nextLocal);
-        }
-        const char *label = state == AlarmState::PreAlarm ? "PRE" : "ALARM";
-        if (showNext) {
-            snprintf(lines[0], sizeof lines[0], "%s %s", label, s.alarm.enabled ? "ON" : "OFF");
-            if (at) snprintf(lines[1], sizeof lines[1], "Next %s", next);
-            else strcpy(lines[1], clockValid ? "No scheduled alarm" : "TIME UNCONFIRMED");
-            strcpy(lines[2], clock);
-        } else {
-            snprintf(lines[0], sizeof lines[0], "%s JST", date);
-            strcpy(lines[1], clock);
-            if (at) snprintf(lines[2], sizeof lines[2], "%s %s", label, next);
-            else snprintf(lines[2], sizeof lines[2], "ALARM %s%s", s.alarm.enabled ? "ON" : "OFF",
-                large || clockValid ? "" : " / TIME?");
-            if (large && !clockValid) strcpy(lines[3], "TIME UNCONFIRMED");
-            if (large && clockValid && lastNtpSync) strcpy(lines[3], "NTP / INTERNAL CLOCK");
-            bigClock = large;
-        }
-    }
-    if (large && alarm.storageError()) strcpy(lines[3], "NVS SAVE FAILED");
-    static char previousLines[sizeof lines] = {};
-    static bool previousBig = false;
-    if (previousBig == bigClock && memcmp(lines, previousLines, sizeof lines) == 0) return;
-    memcpy(previousLines, lines, sizeof lines);
-    previousBig = bigClock;
-
-    oled.clearBuffer();
-    oled.setFont(u8g2_font_6x10_tf);
-    if (bigClock) {
-        oled.drawStr(0, 10, lines[0]);
-        oled.setFont(u8g2_font_logisoso16_tn);
-        oled.drawStr((128 - oled.getStrWidth(lines[1])) / 2, 36, lines[1]);
-        oled.setFont(u8g2_font_6x10_tf);
-        oled.drawStr(0, 49, lines[2]);
-        oled.drawStr(0, 62, lines[3]);
+            tm local{};
+            localtime_r(&at, &local);
+            showTime(frame, local.tm_hour, local.tm_min, 7);
+        } else text(frame, settings.alarm.enabled && !clockValid ? "TIME?" : "OFF", 0);
+    } else if (wifiState == WifiState::Config && alarm.state() == AlarmState::Idle) {
+        text(frame, portal, kWidth, (ms - portalStarted) / 105);
+    } else if (settings.displayEnabled && alarm.state() == AlarmState::Idle) {
+        if (clockValid) {
+            const time_t epoch = now;
+            tm local{};
+            localtime_r(&epoch, &local);
+            showTime(frame, local.tm_hour, local.tm_min, 7);
+        } else text(frame, "TIME?", 0);
     } else {
-        const int step = large ? 15 : 10;
-        for (int i = 0; i < (large ? 4 : 3); ++i) oled.drawStr(0, 10 + i * step, lines[i]);
+        sendFrame(frame, -1);
+        return;
     }
-    oled.sendBuffer();
+    sendFrame(frame, settings.displayBrightness);
 }
-
-

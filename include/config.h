@@ -1,26 +1,45 @@
 #pragma once
 
-constexpr int kSdaPin = 6;  // XIAO D4
-constexpr int kSclPin = 7;  // XIAO D5
-// 0: SSD1306 128x64, 1: SH1106 128x64, 2: SSD1306 128x32
-#define OLED_MODEL 0
-// 0 automatically selects 0x3C or 0x3D; otherwise specify a 7-bit address.
-constexpr unsigned char kOledAddress = 0;
-constexpr const char *kTimezone = "JST-9";
+constexpr int kTranslatorOePin = 2;  // D0, active low; external pull-up to VA
+constexpr int kSetPin = 3;           // D1
+constexpr int kPlusPin = 4;          // D2
+constexpr int kMinusPin = 5;         // D3
+constexpr int kAudioPin = 6;         // D4
+constexpr int kUsbSensePin = 7;      // D5
+constexpr int kMatrixDataPin = 21;   // D6
+constexpr int kMatrixClockPin = 20;  // D7
+constexpr int kMatrixCsPin = 10;     // D10
+constexpr unsigned kMatrixModules = 4;
+constexpr bool kMatrixRotate180 = false;
+constexpr bool kMatrixReverseColumns = true;
+constexpr int kMatrixTextOffset = 0;
 
-constexpr int kBuzzerPin = 3;  // D1
-constexpr int kLedPin = 4;     // D2
-constexpr int kButtonPin = 5;  // D3
-constexpr unsigned kI2cHz = 100000;
-constexpr unsigned kBuzzerHz = 2000;
-constexpr unsigned kLedHz = 1000;
-// Arduino-ESP32 2.x LEDC channels share a timer in pairs.
-constexpr unsigned kBuzzerChannel = 0;
-constexpr unsigned kLedChannel = 2;
-constexpr unsigned kPwmBits = 8;
+// Provisional ceilings pending current and waveform measurements.
+constexpr unsigned kMaxIntensity = 3;
+constexpr unsigned kAudioPwmHz = 62500;
+constexpr unsigned kAudioChannel = 0;
+constexpr unsigned kAudioPwmBits = 10;
+constexpr unsigned kMaxAudioSwing = 48;  // Peak PWM counts out of 1024
+constexpr unsigned kAudioSampleUs = 125;
+constexpr unsigned kAudioIdleSampleUs = 1000;
+constexpr unsigned kUsbStableMs = 250;
+constexpr unsigned kUsbLossMs = 30;
 constexpr unsigned kButtonDebounceMs = 30;
 constexpr unsigned kButtonLongMs = 3000;
-constexpr unsigned kBuzzerTestMs = 3000;
+constexpr unsigned kAudioTestMs = 3000;
 constexpr unsigned kLedTestMs = 5000;
 constexpr unsigned kConfigTimeoutMs = 300000;
-constexpr const char *kFirmwareVersion = "1.0.0";
+constexpr const char *kTimezone = "JST-9";
+constexpr const char *kFirmwareVersion = "2.0.0";
+
+constexpr int kUsedGpio[] = {kTranslatorOePin, kSetPin, kPlusPin, kMinusPin, kAudioPin,
+    kUsbSensePin, kMatrixDataPin, kMatrixClockPin, kMatrixCsPin};
+
+constexpr bool uniqueGpio(unsigned index = 0, unsigned used = 0) {
+    return index == sizeof kUsedGpio / sizeof *kUsedGpio ||
+        (!(used & (1U << kUsedGpio[index])) &&
+         uniqueGpio(index + 1, used | (1U << kUsedGpio[index])));
+}
+static_assert(uniqueGpio(), "GPIO assignments must be unique");
+static_assert(kMaxIntensity <= 15, "Invalid intensity ceiling");
+static_assert(kMaxAudioSwing * 256 <= 12 * (1U << kAudioPwmBits), "Audio ceiling exceeds the original swing");

@@ -112,9 +112,7 @@ bool beginConfig() {
     }
     lastActivity = millis();
     wifiState = WifiState::Config;
-#ifdef CLOCK_WEBUI_TEST
-    Serial.printf("Config: %s (http://192.168.4.1)\n", apSsid);
-#endif
+    Serial.printf("Config: SSID %s / password %s / http://192.168.4.1\n", apSsid, apPassword);
     return true;
 }
 
@@ -129,6 +127,11 @@ void endConfig() {
 }
 
 void configActivity(uint32_t ms) { lastActivity = ms; }
+
+void suspendNetwork() {
+    if (wifiState == WifiState::Config) endConfig();
+    else if (wifiState == WifiState::NtpSync) stopNtp("DEFERRED");
+}
 
 uint32_t configSeconds(uint32_t ms) {
     const auto elapsed = ms - lastActivity;

@@ -23,54 +23,55 @@ form,.stack{display:grid;gap:.75rem}label{display:block}input:not([type=checkbox
   <dl><div><dt>アラーム</dt><dd id="alarmState">—</dd></div>
   <div><dt>次回</dt><dd id="nextAlarm">—</dd></div>
   <div><dt>設定モード残り</dt><dd id="configSeconds">—</dd></div>
+  <div><dt>電源</dt><dd id="power">—</dd></div>
   <div><dt>NTP同期</dt><dd id="ntpStatus">—</dd></div></dl>
 </div>
 <div class="grid">
 <section class="wide">
-<h2>アラーム</h2>
-<form id="alarm">
-  <label><input type="checkbox" name="enabled"> アラームを有効にする</label>
-  <div class="row">
-    <label>時刻 <input type="time" name="at" required></label>
-    <label>繰り返し <select name="mode"><option value="once">単発</option><option value="weekly">曜日指定</option></select></label>
-  </div>
-  <fieldset id="days"><legend>曜日</legend>
-    <label><input type="checkbox" value="1">日</label><label><input type="checkbox" value="2">月</label>
-    <label><input type="checkbox" value="4">火</label><label><input type="checkbox" value="8">水</label>
-    <label><input type="checkbox" value="16">木</label><label><input type="checkbox" value="32">金</label>
-    <label><input type="checkbox" value="64">土</label>
-  </fieldset>
-  <div class="row">
-    <label><input type="checkbox" name="snoozeEnabled"> スヌーズを有効にする</label>
-    <label>スヌーズ時間 <select name="snoozeMinutes"><option value="0">なし</option><option value="5">5分</option><option value="10">10分</option><option value="15">15分</option></select></label>
-  </div>
-  <div class="actions"><button class="primary" type="submit">アラームを保存</button>
-    <button type="button" data-post="alarm/stop" id="stopAlarm">停止</button>
-    <button type="button" data-post="alarm/snooze" id="snooze">スヌーズ</button></div>
-</form>
+<h2>アラーム登録</h2>
+<p id="registration">—</p>
+<p class="muted">時刻・曜日・有効状態は本体ボタンで設定します。</p>
 </section>
 <section>
-<h2>ブザー</h2>
-<form id="buzzer">
-  <label>鳴動パターン <select name="pattern"><option value="0">一定間隔</option><option value="1">短い連続音</option><option value="2">徐々に間隔を短く</option></select></label>
-  <label>最大鳴動時間 <select name="ringMinutes"><option value="1">1分</option><option value="3">3分</option><option value="5">5分</option><option value="10">10分</option></select></label>
-  <div class="actions"><button class="primary">ブザーを保存</button>
-    <button type="button" data-post="test/buzzer">テスト鳴動</button>
-    <button type="button" data-post="test/stop">テスト停止</button></div>
-</form>
-</section>
-<section>
-<h2>LED</h2>
+<h2>光アラーム</h2>
 <form id="led">
   <label><input type="checkbox" name="enabled"> アラーム時に点灯する</label>
-  <label for="brightness">輝度 <output id="brightnessValue" for="brightness"></output></label>
-  <input id="brightness" type="range" name="brightness" min="0" max="100">
-  <label>点灯パターン <select name="pattern"><option value="0">常時点灯</option><option value="1">点滅</option><option value="2">フェード</option></select></label>
+  <label>最大輝度 <input type="number" name="brightness" min="0" step="1" required></label>
+  <p class="muted">輝度0は最小点灯です。</p>
   <label><input type="checkbox" name="preEnabled"> 事前に点灯する</label>
   <label>事前点灯時間 <select name="preMinutes"><option value="0">なし</option><option value="5">5分</option><option value="10">10分</option><option value="15">15分</option><option value="30">30分</option></select></label>
-  <div class="actions"><button class="primary">LEDを保存</button>
-    <button type="button" data-post="test/led">テスト点灯</button>
-    <button type="button" data-post="test/stop">テスト停止</button></div>
+  <div class="actions"><button class="primary">光設定を保存</button>
+    <button type="button" data-post="test/led">テスト点灯</button></div>
+</form>
+</section>
+<section>
+<h2>音声アラーム</h2>
+<form id="audio">
+  <label><input type="checkbox" name="enabled"> アラーム時に鳴動する</label>
+  <label>最大音量（%） <input type="number" name="volume" min="0" max="100" step="1" required></label>
+  <label>電子音 <select name="pattern"><option value="0">単音パルス</option><option value="1">2連パルス</option><option value="2">低音・高音</option></select></label>
+  <label><input type="checkbox" name="preEnabled"> 事前に鳴動する</label>
+  <label>事前鳴動時間 <select name="preMinutes"><option value="0">なし</option><option value="5">5分</option><option value="10">10分</option><option value="15">15分</option><option value="30">30分</option></select></label>
+  <div class="actions"><button class="primary">音声設定を保存</button>
+    <button type="button" data-post="test/audio">テスト鳴動</button></div>
+</form>
+</section>
+<section>
+<h2>通常表示</h2>
+<form id="display">
+  <label><input type="checkbox" name="enabled"> 時刻を表示する</label>
+  <label>輝度 <input type="number" name="brightness" min="0" step="1" required></label>
+  <button class="primary">表示設定を保存</button>
+</form>
+</section>
+<section>
+<h2>アラーム動作</h2>
+<form id="behavior">
+  <label><input type="checkbox" name="snoozeEnabled"> スヌーズを有効にする</label>
+  <label>スヌーズ時間 <select name="snoozeMinutes"><option value="0">なし</option><option value="5">5分</option><option value="10">10分</option><option value="15">15分</option></select></label>
+  <label>最大鳴動・点灯時間 <select name="ringMinutes"><option value="1">1分</option><option value="3">3分</option><option value="5">5分</option><option value="10">10分</option></select></label>
+  <div class="actions"><button class="primary">動作設定を保存</button>
+    <button type="button" data-post="test/stop">出力テストを停止</button></div>
 </form>
 </section>
 <section>
@@ -108,19 +109,16 @@ form,.stack{display:grid;gap:.75rem}label{display:block}input:not([type=checkbox
   const field = (form, name) => id(form).elements.namedItem(name);
   const value = (form, name) => field(form, name).value;
   const checked = (form, name) => field(form, name).checked;
-  const dayBoxes = Array.from(id('days').querySelectorAll('input'));
   let token = '', ended = false, busy = false, pollTimer, status, statusAt = 0, loaded = false;
   const fmt = new Intl.DateTimeFormat('ja-JP', {timeZone:'Asia/Tokyo', year:'numeric',
     month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23'});
   const date = epoch => epoch ? fmt.format(new Date(epoch * 1000)) : '—';
-  const states = {IDLE:'待機中',PRE_ALARM:'事前点灯中',RINGING:'鳴動中',SNOOZE:'スヌーズ中'};
+  const states = {IDLE:'待機中',PRE_ALARM:'事前動作中',RINGING:'鳴動中',SNOOZE:'スヌーズ中'};
   const ntp = {NOT_ATTEMPTED:'未実行',NO_WIFI_CONFIG:'Wi-Fi未設定',SYNCHRONIZED:'同期済み',
     WIFI_TIMEOUT:'Wi-Fi接続タイムアウト',WIFI_DISCONNECTED:'Wi-Fi切断',NTP_TIMEOUT:'NTP応答なし',DEFERRED:'同期を保留中'};
-  const errors = {clock_unconfirmed:'単発アラームを有効にする前に時刻を設定してください。',
-    invalid_settings:'入力内容を確認してください。',invalid_epoch:'2024〜2037年の日時を指定してください。',
+  const errors = {invalid_settings:'入力内容を確認してください。',invalid_epoch:'2024〜2037年の日時を指定してください。',
     save_failed:'本体の設定保存に失敗しました。',origin_or_token:'接続を確認し、画面を再読み込みしてください。',
-    alarm_active:'アラーム動作中はテストできません。',alarm_inactive:'停止するアラームがありません。',
-    alarm_not_ringing:'鳴動中にスヌーズできます。'};
+    alarm_active:'アラーム動作中はテストできません。'};
   function message(text) { id('message').textContent = text; }
   async function request(path, method, data) {
     const headers = {};
@@ -136,7 +134,7 @@ form,.stack{display:grid;gap:.75rem}label{display:block}input:not([type=checkbox
   }
   function applyConfig(c) {
     token = c.csrfToken;
-    for (const section of ['alarm','buzzer','led','wifi']) {
+    for (const section of ['audio','led','display','behavior','wifi']) {
       for (const key of Object.keys(c[section])) {
         const input = field(section, key);
         if (input) {
@@ -145,9 +143,11 @@ form,.stack{display:grid;gap:.75rem}label{display:block}input:not([type=checkbox
         }
       }
     }
-    field('alarm','at').value = pad(c.alarm.hour) + ':' + pad(c.alarm.minute);
-    field('alarm','mode').value = c.alarm.weekly ? 'weekly' : 'once';
-    dayBoxes.forEach(box => {box.checked = Boolean(c.alarm.days & Number(box.value));});
+    const a = c.alarm;
+    const days = Array.from('日月火水木金土').filter((_, i) => a.days & (1 << i)).join('・');
+    id('registration').textContent = pad(a.hour) + ':' + pad(a.minute) +
+      ' · ' + (a.weekly ? '曜日指定（' + days + '）' : '単発');
+    for (const form of ['led','display']) field(form,'brightness').max = c.maxIntensity;
     field('wifi','password').value = '';
     field('wifi','changePassword').checked = false;
     id('passwordState').textContent = c.wifi.hasPassword ? 'パスワードは保存済みです。' : 'パスワードは未設定です。';
@@ -155,15 +155,14 @@ form,.stack{display:grid;gap:.75rem}label{display:block}input:not([type=checkbox
   }
   function pad(n) { return ('0' + n).slice(-2); }
   function updateInputs() {
-    id('days').disabled = value('alarm','mode') !== 'weekly';
     field('wifi','password').disabled = !checked('wifi','changePassword');
-    id('brightnessValue').textContent = value('led','brightness') + '%';
   }
   function availability() {
     document.querySelectorAll('button').forEach(button => {button.disabled = !loaded || busy || ended;});
     if (loaded && !busy && !ended && status) {
-      id('stopAlarm').disabled = status.alarmState === 'IDLE';
-      id('snooze').disabled = status.alarmState !== 'RINGING';
+      document.querySelectorAll('[data-post="test/audio"],[data-post="test/led"]').forEach(button => {
+        button.disabled = status.alarmState !== 'IDLE';
+      });
     }
   }
   function showStatus(s) {
@@ -178,6 +177,7 @@ form,.stack{display:grid;gap:.75rem}label{display:block}input:not([type=checkbox
     id('nextAlarm').textContent = date(s.nextAlarm);
     id('ntpStatus').textContent = (ntp[s.ntpResult] || s.ntpResult) + (s.lastNtpSync ? ' / ' + date(s.lastNtpSync) : '');
     id('version').textContent = s.version;
+    id('power').textContent = s.usbPowered ? 'USB給電' : 'バッテリー';
     countdown();
     availability();
   }
@@ -213,22 +213,15 @@ form,.stack{display:grid;gap:.75rem}label{display:block}input:not([type=checkbox
   }
   function put(path, fields, after) { action(path,'PUT',fields,'設定を保存しました。',after); }
   function post(path, text, after) { action(path,'POST',{},text,after); }
-  onSave('alarm', () => {
-    const at = value('alarm','at').split(':').map(Number);
-    const weekly = value('alarm','mode') === 'weekly';
-    const days = dayBoxes.reduce((mask, box) => mask | (box.checked ? Number(box.value) : 0), 0);
-    if (weekly && !days) { message('曜日を1つ以上選択してください。'); return; }
-    if (at.length !== 2 || at[0] < 0 || at[0] > 23 || at[1] < 0 || at[1] > 59) return;
-    put('alarm',{enabled:checked('alarm','enabled'),hour:at[0],minute:at[1],weekly,days,
-      snoozeEnabled:checked('alarm','snoozeEnabled'),snoozeMinutes:Number(value('alarm','snoozeMinutes'))});
-  });
-  onSave('buzzer', () => put('buzzer',{pattern:Number(value('buzzer','pattern')),ringMinutes:Number(value('buzzer','ringMinutes'))}));
-  onSave('led', () => {
-    const brightness = Number(value('led','brightness'));
-    if (!Number.isInteger(brightness) || brightness < 0 || brightness > 100) return;
-    put('led',{enabled:checked('led','enabled'),brightness,pattern:Number(value('led','pattern')),
-      preEnabled:checked('led','preEnabled'),preMinutes:Number(value('led','preMinutes'))});
-  });
+  const leadFields = form => ({enabled:checked(form,'enabled'),
+    preEnabled:checked(form,'preEnabled'),preMinutes:Number(value(form,'preMinutes'))});
+  onSave('led', () => put('led',{...leadFields('led'),brightness:Number(value('led','brightness'))}));
+  onSave('audio', () => put('audio',{...leadFields('audio'),volume:Number(value('audio','volume')),
+    pattern:Number(value('audio','pattern'))}));
+  onSave('display', () => put('display',{enabled:checked('display','enabled'),
+    brightness:Number(value('display','brightness'))}));
+  onSave('behavior', () => put('behavior',{snoozeEnabled:checked('behavior','snoozeEnabled'),
+    snoozeMinutes:Number(value('behavior','snoozeMinutes')),ringMinutes:Number(value('behavior','ringMinutes'))}));
   const reload = async () => applyConfig(await request('config'));
   async function reloadWifi() {
     const c = (await request('config')).wifi;
@@ -264,7 +257,7 @@ form,.stack{display:grid;gap:.75rem}label{display:block}input:not([type=checkbox
   onSave('time', () => setTime(Math.floor(Date.parse(value('time','local') + '+09:00') / 1000)));
   id('browserTime').onclick = () => setTime(Math.floor(Date.now() / 1000));
   id('reset').onclick = () => {
-    if (confirm('アラーム、Wi-Fi、NTPの設定とアラーム履歴を初期化しますか？')) post('config/reset','設定を初期化しました。',reload);
+    if (confirm('光・音・表示・通信・動作の設定を初期化しますか？ アラーム登録と履歴は保持されます。')) post('config/reset','設定を初期化しました。',reload);
   };
   id('exit').onclick = () => post('config/exit','設定モードを終了しました。',() => {
     ended = true;
@@ -273,14 +266,11 @@ form,.stack{display:grid;gap:.75rem}label{display:block}input:not([type=checkbox
   });
   document.querySelectorAll('[data-post]').forEach(button => {
     const path = button.getAttribute('data-post');
-    const text = {'ntp/sync':'設定モード終了後に同期します。','test/buzzer':'テスト鳴動を開始しました。',
-      'test/led':'テスト点灯を開始しました。','test/stop':'テストを停止しました。',
-      'alarm/stop':'アラームを停止しました。','alarm/snooze':'操作を受け付けました。'};
+    const text = {'ntp/sync':'設定モード終了後に同期します。','test/audio':'テスト鳴動を開始しました。',
+      'test/led':'テスト点灯を開始しました。','test/stop':'テストを停止しました。'};
     button.onclick = () => post(path,text[path]);
   });
-  field('alarm','mode').onchange = updateInputs;
   field('wifi','changePassword').onchange = updateInputs;
-  id('brightness').oninput = updateInputs;
   availability();
   poll();
   setInterval(countdown,1000);

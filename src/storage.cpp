@@ -33,14 +33,22 @@ Settings loadSettings() {
         return defaultSettings();
     }
 
-    Settings saved;
-    if (prefs.getBytesLength(kKey) == sizeof saved &&
-        prefs.getBytes(kKey, &saved, sizeof saved) == sizeof saved && validSettings(saved)) return saved;
+    uint8_t buffer[sizeof(StoredSettings)];
+    const auto length = prefs.getBytesLength(kKey);
+    if (length <= sizeof buffer && length && prefs.getBytes(kKey, buffer, length) == length &&
+        decodeSettings(buffer, length, s)) {
+        if (length != sizeof(StoredSettings) && !saveSettings(s))
+            Serial.println("NVS: migration could not be saved; using migrated settings in RAM");
+        return s;
+    }
     Serial.println("NVS: invalid settings or unsupported version; using defaults");
-    saveSettings(s);
-    return s;
+    return defaultSettings();
 }
 
 bool saveSettings(const Settings &s) {
-    return ready && validSettings(s) && prefs.putBytes(kKey, &s, sizeof s) == sizeof s;
+    if (!ready || !validSettings(s)) return false;
+    StoredSettings record{};
+    encodeSettings(s, record);
+    // Replace exactly one NVS blob. Keep the last record until NVS commits the replacement.
+    return prefs.putBytes(kKey, &record, sizeof record) == sizeof record;
 }

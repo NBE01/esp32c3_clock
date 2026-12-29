@@ -155,8 +155,8 @@ void statusJson(const Settings &s, const Alarm &alarm, uint32_t ms) {
     cJSON_AddNumberToObject(o, "nextAlarm", alarm.next(now, clockValid));
     cJSON_AddNumberToObject(o, "snoozeSeconds", alarm.snoozeSeconds(ms));
     cJSON_AddNumberToObject(o, "snoozeCount", alarm.snoozeCount());
-    cJSON_AddBoolToObject(o, "buzzerOn", buzzerOn());
-    cJSON_AddBoolToObject(o, "ledOn", ledOn());
+    cJSON_AddBoolToObject(o, "audioOn", audioOn());
+    cJSON_AddBoolToObject(o, "usbPowered", usbPowered());
     cJSON_AddStringToObject(o, "wifiState", "CONFIG_MODE");
     cJSON_AddStringToObject(o, "ntpResult", ntpResult);
     cJSON_AddNumberToObject(o, "lastNtpSync", lastNtpSync);
@@ -176,44 +176,31 @@ void configJson(const Settings &s) {
     cJSON_AddNumberToObject(alarm, "minute", a.minute);
     cJSON_AddBoolToObject(alarm, "weekly", a.weekly);
     cJSON_AddNumberToObject(alarm, "days", a.days);
-    cJSON_AddBoolToObject(alarm, "snoozeEnabled", a.snoozeEnabled);
-    cJSON_AddNumberToObject(alarm, "snoozeMinutes", a.snoozeMinutes);
-    auto *buzz = cJSON_AddObjectToObject(o, "buzzer");
-    cJSON_AddNumberToObject(buzz, "pattern", static_cast<int>(a.buzzer));
-    cJSON_AddNumberToObject(buzz, "ringMinutes", a.ringMinutes);
+    cJSON_AddNumberToObject(alarm, "onceAt", a.onceAt);
+    auto *behavior = cJSON_AddObjectToObject(o, "behavior");
+    cJSON_AddBoolToObject(behavior, "snoozeEnabled", a.snoozeEnabled);
+    cJSON_AddNumberToObject(behavior, "snoozeMinutes", a.snoozeMinutes);
+    cJSON_AddNumberToObject(behavior, "ringMinutes", a.ringMinutes);
+    auto *audio = cJSON_AddObjectToObject(o, "audio");
+    cJSON_AddBoolToObject(audio, "enabled", a.audioEnabled);
+    cJSON_AddNumberToObject(audio, "pattern", static_cast<int>(a.audio));
+    cJSON_AddNumberToObject(audio, "volume", a.volume);
+    cJSON_AddBoolToObject(audio, "preEnabled", a.audioPreEnabled);
+    cJSON_AddNumberToObject(audio, "preMinutes", a.audioPreMinutes);
     auto *led = cJSON_AddObjectToObject(o, "led");
     cJSON_AddBoolToObject(led, "enabled", a.ledEnabled);
     cJSON_AddNumberToObject(led, "brightness", a.brightness);
-    cJSON_AddNumberToObject(led, "pattern", static_cast<int>(a.led));
     cJSON_AddBoolToObject(led, "preEnabled", a.preEnabled);
     cJSON_AddNumberToObject(led, "preMinutes", a.preMinutes);
+    auto *display = cJSON_AddObjectToObject(o, "display");
+    cJSON_AddBoolToObject(display, "enabled", s.displayEnabled);
+    cJSON_AddNumberToObject(display, "brightness", s.displayBrightness);
+    cJSON_AddNumberToObject(o, "maxIntensity", kMaxIntensity);
     auto *wifi = cJSON_AddObjectToObject(o, "wifi");
     cJSON_AddStringToObject(wifi, "ssid", s.ssid);
     cJSON_AddBoolToObject(wifi, "hasPassword", s.password[0]);
     cJSON_AddStringToObject(wifi, "ntp", s.ntp);
     jsonReply(std::move(doc));
-}
-
-enum class Endpoint {
-    Unknown, Status, Config, Alarm, Buzzer, Led, Wifi, Time, TestBuzzer, TestLed,
-    TestStop, Stop, Snooze, Sync, Reset, Exit
-};
-
-Endpoint endpoint(const HttpRequest &r) {
-    static const struct { const char *path, *method; Endpoint id; } routes[] = {
-        {"/api/status", "GET", Endpoint::Status}, {"/api/config", "GET", Endpoint::Config},
-        {"/api/alarm", "PUT", Endpoint::Alarm}, {"/api/buzzer", "PUT", Endpoint::Buzzer},
-        {"/api/led", "PUT", Endpoint::Led}, {"/api/wifi", "PUT", Endpoint::Wifi},
-        {"/api/time", "PUT", Endpoint::Time}, {"/api/test/buzzer", "POST", Endpoint::TestBuzzer},
-        {"/api/test/led", "POST", Endpoint::TestLed}, {"/api/test/stop", "POST", Endpoint::TestStop},
-        {"/api/alarm/stop", "POST", Endpoint::Stop}, {"/api/alarm/snooze", "POST", Endpoint::Snooze},
-        {"/api/ntp/sync", "POST", Endpoint::Sync}, {"/api/config/reset", "POST", Endpoint::Reset},
-        {"/api/config/exit", "POST", Endpoint::Exit}
-    };
-    for (const auto &route : routes) {
-        if (!strcmp(r.target, route.path) && !strcmp(r.method, route.method)) return route.id;
-    }
-    return Endpoint::Unknown;
 }
 
 bool jsonContentType(const char *type) {
@@ -223,36 +210,31 @@ bool jsonContentType(const char *type) {
         (!type[kLength] || type[kLength] == ';');
 }
 
-void writeConfig(Endpoint id, Fields &fields, Settings &s, Alarm &alarm) {
+void writeConfig(Endpoint id, Fields &fields, Settings &s) {
     Settings candidate = s;
     auto &a = candidate.alarm;
-    bool scheduleChanged = false;
     bool valid = false;
     uint8_t pattern = 0;
     switch (id) {
-        case Endpoint::Alarm:
-            valid = fields.boolean("enabled", a.enabled) && fields.integer("hour", a.hour, 23) &&
-                fields.integer("minute", a.minute, 59) && fields.boolean("weekly", a.weekly) &&
-                fields.integer("days", a.days, 127) && fields.boolean("snoozeEnabled", a.snoozeEnabled) &&
-                fields.integer("snoozeMinutes", a.snoozeMinutes, 15);
-            scheduleChanged = a.enabled != s.alarm.enabled || a.hour != s.alarm.hour ||
-                a.minute != s.alarm.minute || a.weekly != s.alarm.weekly ||
-                (a.weekly && a.days != s.alarm.days);
-            if (!a.enabled || a.weekly) a.onceAt = 0;
-            else if (valid && fields.done() && scheduleChanged) {
-                if (!clockValid) { error(409, "clock_unconfirmed"); return; }
-                a.onceAt = nextDaily(std::max<int64_t>(time(nullptr), s.handledThrough), a.hour, a.minute);
-            }
-            break;
-        case Endpoint::Buzzer:
-            valid = fields.integer("pattern", pattern, 2) && fields.integer("ringMinutes", a.ringMinutes, 10);
-            a.buzzer = static_cast<BuzzerPattern>(pattern);
+        case Endpoint::Audio:
+            valid = fields.boolean("enabled", a.audioEnabled) && fields.integer("pattern", pattern, 2) &&
+                fields.integer("volume", a.volume, 100) && fields.boolean("preEnabled", a.audioPreEnabled) &&
+                fields.integer("preMinutes", a.audioPreMinutes, 30);
+            a.audio = static_cast<AudioPattern>(pattern);
             break;
         case Endpoint::Led:
-            valid = fields.boolean("enabled", a.ledEnabled) && fields.integer("brightness", a.brightness, 100) &&
-                fields.integer("pattern", pattern, 2) && fields.boolean("preEnabled", a.preEnabled) &&
-                fields.integer("preMinutes", a.preMinutes, 30);
-            a.led = static_cast<LedPattern>(pattern);
+            valid = fields.boolean("enabled", a.ledEnabled) &&
+                fields.integer("brightness", a.brightness, kMaxIntensity) &&
+                fields.boolean("preEnabled", a.preEnabled) && fields.integer("preMinutes", a.preMinutes, 30);
+            break;
+        case Endpoint::Display:
+            valid = fields.boolean("enabled", candidate.displayEnabled) &&
+                fields.integer("brightness", candidate.displayBrightness, kMaxIntensity);
+            break;
+        case Endpoint::Behavior:
+            valid = fields.boolean("snoozeEnabled", a.snoozeEnabled) &&
+                fields.integer("snoozeMinutes", a.snoozeMinutes, 15) &&
+                fields.integer("ringMinutes", a.ringMinutes, 10);
             break;
         case Endpoint::Wifi:
             valid = fields.string("ssid", candidate.ssid) && fields.string("ntp", candidate.ntp) &&
@@ -270,7 +252,6 @@ void writeConfig(Endpoint id, Fields &fields, Settings &s, Alarm &alarm) {
         return;
     }
     s = candidate;
-    alarm.settingsChanged(scheduleChanged, id == Endpoint::Alarm && !a.enabled);
     ok(millis());
 }
 
@@ -310,8 +291,9 @@ void dispatch(Settings &s, Alarm &alarm, uint32_t ms) {
     Json parsed(cJSON_ParseWithOpts(body, nullptr, true), cJSON_Delete);
     if (!parsed) { error(400, "invalid_json"); return; }
     Fields fields(parsed.get());
-    if (id == Endpoint::Alarm || id == Endpoint::Buzzer || id == Endpoint::Led || id == Endpoint::Wifi) {
-        writeConfig(id, fields, s, alarm);
+    if (id == Endpoint::Audio || id == Endpoint::Led || id == Endpoint::Display ||
+        id == Endpoint::Behavior || id == Endpoint::Wifi) {
+        writeConfig(id, fields, s);
         return;
     }
     if (id == Endpoint::Time) {
@@ -324,29 +306,20 @@ void dispatch(Settings &s, Alarm &alarm, uint32_t ms) {
     if (!fields.done()) { error(400, "unexpected_fields"); return; }
     const auto state = alarm.state();
     switch (id) {
-        case Endpoint::TestBuzzer:
+        case Endpoint::TestAudio:
             if (state != AlarmState::Idle) { error(409, "alarm_active"); return; }
-            testBuzzer(s.alarm, ms);
+            testAudio(s.alarm, ms);
             break;
         case Endpoint::TestLed:
             if (state != AlarmState::Idle) { error(409, "alarm_active"); return; }
             testLed(s.alarm, ms);
             break;
         case Endpoint::TestStop: stopTests(); break;
-        case Endpoint::Stop:
-            if (state == AlarmState::Idle) { error(409, "alarm_inactive"); return; }
-            if (!alarm.stop()) { error(500, "save_failed"); return; }
-            break;
-        case Endpoint::Snooze:
-            if (state != AlarmState::Ringing) { error(409, "alarm_not_ringing"); return; }
-            alarm.snooze(ms);
-            break;
         case Endpoint::Sync: requestSync(); break;
         case Endpoint::Reset: {
-            const auto defaults = defaultSettings();
+            const auto defaults = resetWebSettings(s, defaultSettings());
             if (!saveSettings(defaults)) { error(500, "save_failed"); return; }
             s = defaults;
-            alarm.reset();
             stopTests();
             break;
         }
@@ -373,7 +346,7 @@ void stopWeb() {
 }
 
 void tickWeb(Settings &settings, Alarm &alarm, uint32_t ms) {
-    if (wifiState != WifiState::Config) { stopWeb(); return; }
+    if (!usbPowered() || wifiState != WifiState::Config) { stopWeb(); return; }
     if (!listening) {
         server.begin();
         listening = true;
